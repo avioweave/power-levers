@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AvioWeave Power Levers demo</title>
+<meta name="description" content="Read a USB throttle, propeller and mixture controller with trim wheel and flaps switch in the browser, and copy its USB HID description.">
+<link rel="stylesheet" href="demo/style.css">
+</head>
+<body>
+<header>
+  <h1>AvioWeave Power Levers <small>demo</small></h1>
+  <p>A USB box with the engine controls of a small propeller airplane: push-pull <b>throttle</b>, <b>propeller</b>
+     and <b>mixture</b> knobs, an elevator <b>trim wheel</b> and a <b>flaps</b> switch. Plug it in, click
+     <b>Connect controller</b>, and move the controls: the picture follows. The <b>Lab</b> under the picture shows
+     what the controller says about itself and every raw report it sends; <b>Copy report</b> puts it all on the
+     clipboard. No controller? Click <b>Try without hardware</b>.
+     <a href="https://github.com/lewismoten/avioweave-power-levers">Source and documentation</a></p>
+</header>
+
+<main>
+  <section id="connectBox">
+    <button type="button" id="connect">Connect controller</button>
+    <button type="button" id="connectAny" title="List every HID device the browser allows, not only game controllers">Show every HID device</button>
+    <button type="button" id="useGamepad" title="Read it through the Gamepad API instead (no HID description)">Use as game controller instead</button>
+    <button type="button" id="forgetAll" title="Disconnect every device and make the browser forget them">Forget all</button>
+    <button type="button" id="pretend">Try without hardware</button>
+    <p class="hint">The chooser lists USB game controllers. If the controller is not in the list, try <b>Show every
+       HID device</b>.</p>
+  </section>
+  <p id="noHid" hidden>This browser can't talk to USB HID devices. Open this page in <b>Chrome</b> or <b>Edge</b> on a
+    computer (over https or localhost), or try <b>Use as game controller instead</b>.</p>
+
+  <section id="cards"></section>
+
+  <section>
+    <h3>Lever log</h3>
+    <ul id="log" class="log"></ul>
+  </section>
+</main>
+<script type="module" src="demo/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{
+  "name": "@lewismoten/avioweave-power-levers",
+  "version": "0.1.0",
+  "description": "AvioWeave Power Levers. Part of the AvioWeave family of browser-based flight simulator peripherals.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "avioweave",
+    "webhid",
+    "gamepad",
+    "flight-simulator",
+    "cockpit",
+    "throttle",
+    "trim-wheel"
+  ],
+  "author": "Lewis Moten",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lewismoten/avioweave-power-levers.git"
+  },
+  "homepage": "https://lewismoten.github.io/avioweave-power-levers/",
+  "bugs": {
+    "url": "https://github.com/lewismoten/avioweave-power-levers/issues"
+  }
+}

@@ -1,0 +1,26 @@
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+header, main { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+h1 small, h3 small { color: #8b949e; font-weight: 400; }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #3a4048; background: #21262d; color: #e6edf3; cursor: pointer; }
+button:hover { background: #30363d; }
+button:disabled { opacity: .5; cursor: default; }
+#connect { background: #ffd166; color: #000; border-color: #ffd166; font-weight: 700; }
+#connectBox button { margin: 2px 0; }
+.hint { color: #8b949e; font-size: 13px; }
+.readout, .raw, .described, .usbOut { font-family: ui-monospace, monospace; font-size: 13px; background: #161b22; padding: 8px 10px; border-radius: 6px; }
+.raw { max-height: 14em; overflow: auto; white-space: pre; }
+.described:empty, .usbOut:empty { display: none; }
+.described, .usbOut { white-space: pre-wrap; }
+.card { margin: 14px 0; padding: 10px 12px; border: 1px solid #30363d; border-radius: 10px; background: #0f141a; }
+.card h3 { margin: 0 0 6px; }
+.card h4 { margin: 10px 0 4px; font-size: 14px; }
+canvas.picture { display: block; width: 100%; max-width: 720px; max-height: 45vh; object-fit: contain; height: auto; touch-action: none; }
+.mapping table { border-collapse: collapse; margin: 6px 0; }
+.mapping td, .mapping th { padding: 3px 10px; text-align: left; border-bottom: 1px solid #21262d; }
+.prompt { font-weight: 700; color: #ffd166; }
+.pretendControls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 6px 0; }
+.pretendControls label { display: inline-flex; gap: 6px; align-items: center; }
+select { font: inherit; background: #21262d; color: #e6edf3; border: 1px solid #3a4048; border-radius: 4px; }
+summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
+.log { font-family: ui-monospace, monospace; font-size: 13px; color: #c9d1d9; padding-left: 18px; }
+a { color: #79c0ff; }
