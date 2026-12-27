@@ -17,8 +17,8 @@
 // A hat entry's up/down are direction names ('up', 'down', 'left', ...); a diagonal counts for both of its halves,
 // so 'up-left' still means up.
 //
-// Calibration. A pot rarely reaches the ends of its electrical range: a lever may only travel from raw 82 to 992 of
-// 0..1023. With { min: 82, max: 992 } the lever reads 0 at raw 82 (or less) and 1 at raw 992 (or more). The raw value
+// Calibration. A pot rarely reaches the ends of its electrical range: a lever may only travel from raw 83 to 992 of
+// 0..1023. With { min: 83, max: 992 } the lever reads 0 at raw 83 (or less) and 1 at raw 992 (or more). The raw value
 // comes from the HID report; on the Gamepad API path (no raw values) it is worked back from the 0..1 axis with the
 // entry's `logical` range, default [0, 1023].
 import { HAT_DIRECTIONS } from './hid-layout.js';

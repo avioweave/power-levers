@@ -15,7 +15,7 @@ Written for the **Flight Sim Stuff "Throttle, Prop & Mixture with Flaps and Trim
 as the "Throttle, Prop, Mixture, T/F Controller"; T/F = trim and flaps). Not made, endorsed or supported by Flight
 Sim Stuff; the name is used only to say which hardware this was written for.
 
-> Status: 0.3.0, early. The USB description, ids and byte layout below were **read from a real board** with the
+> Status: 0.3.1, early. The USB description, ids and byte layout below were **read from a real board** with the
 > AvioWeave USB tester, and the pretend controller now uses exactly that description. The demo itself has been
 > tested against the pretend controller only. The device is hand built in small batches, so another batch may
 > differ: the library reads whatever layout the device describes, and the mapping table can be taught.
@@ -75,17 +75,36 @@ hand. Nothing else in this section is a guess.
 
   | Control (left to right) | Bytes | HID usage | Observed travel (of 0..1023) |
   | --- | --- | --- | --- |
-  | Trim wheel | 7-8 | first Slider | not measured |
-  | Black handle | 3-4 | Ry | about 8% to 100% |
-  | Blue handle | 1-2 | Rx | about 8% to 97% |
-  | Red handle | 5-6 | Rz | about 8% to 97% |
+  | Trim wheel | 7-8 | first Slider | raw 0 slid up all the way .. 100% slid down |
+  | Black handle | 3-4 | Ry | raw 78 (0x4e) pulled out .. about 100% pushed forward |
+  | Blue handle | 1-2 | Rx | raw 83 (0x53) pulled out .. about 97% pushed forward |
+  | Red handle | 5-6 | Rz | raw 80 (0x50) pulled out .. about 97% pushed forward |
   | Flaps switch down | byte 0 | Button 4 | - |
   | Flaps switch up | byte 0 | Button 2 | - |
   | (nothing seen) | 9-10 | second Slider | - |
 
   Note that the **data order (Rx, Ry, Rz, Slider) differs from the physical order** (trim, black, blue, red): the
   blue handle comes first in the report, the trim wheel last. Each 16-bit value is least significant byte first.
+- **Lever direction:** pulling a handle out (toward you) lowers its value, so pushing it forward raises it. In the
+  tester's words: "pulling black out Ry went down to 8%. Pulling blue out Rx went down to 8%, Pulling red out Rz
+  went down to 8%". The same holds for all three handles, so with `invert: false` a handle pushed forward reads
+  100%.
+- **Trim wheel direction**, in the tester's words: "sliding trim down, Slider 7-8 went up to 100%. sliding trim up
+  all the way the Slider bytes 7-8 went down to 0%." Raw 0 was seen at the top.
 - **The flaps switch is two buttons**, not a hat switch.
+- **Byte 0 reads 0x40 at rest; the padding bits are not always zero.** Bit 6 is set even though bits 4-7 are
+  declared as padding. Buttons are decoded from bits 0-3 only, so the padding never shows up as a press.
+- **A logged flaps-up press and a trim movement** (newest first; all three handles pulled back, trim slid up):
+
+  ```
+  17:54:03.230 id 0  40 53 00 4e 00 50 00 00 00 00 00  Button 2 = off
+  17:54:03.229 id 0  42 53 00 4e 00 50 00 00 00 00 00  Button 2 = on
+  17:53:59.337 id 0  40 53 00 4e 00 50 00 00 00 00 00  Slider = 0 ...
+  17:53:59.322 id 0  40 53 00 4e 00 50 00 03 00 00 00  Slider = 3 ...
+  ```
+
+  Read left to right: byte 0 = 0x40 (0x42 with Button 2), Rx = 0x0053 = 83, Ry = 0x004e = 78, Rz = 0x0050 = 80,
+  Slider = 3 then 0, second Slider = 0.
 - **The board is chatty:** it sends an input report about **every millisecond**, all the time, even when nothing
   moves.
 
@@ -93,24 +112,23 @@ hand. Nothing else in this section is a guess.
 
 - **Lever names vs colors.** Black = throttle, blue = propeller, red = mixture is the usual light-aircraft color
   code, which matches this board's left-to-right order. It has not been confirmed for this unit.
-- **Forward direction.** Which way each handle (and the trim wheel) counts up is not confirmed. The default mapping
-  does not flip anything; tick **Flip** in the demo, or set `invert: true`, if a lever reads backwards.
+- **Which trim direction is nose up or nose down.** The wheel's raw direction is known (slid down = 100%, slid up =
+  0%); which of those pitches the airplane's nose up is not confirmed, so the library makes no claim about it.
 - **Buttons 1 and 3.** The description declares four buttons; only 2 (flaps up) and 4 (flaps down) were seen to
   change. Buttons 1 and 3 are not mapped. (The push buttons in the blue and red handles look mechanical; whether
   they reach the computer is unknown.)
 - **The second Slider** (bytes 9-10). Nothing was seen moving it. Not mapped.
-- **The trim wheel's travel.** Its raw range was not reported, so its calibration covers the full 0..1023.
 - **Windows and Linux.** The board was read in one browser on one system. Windows and Linux have not been tried,
   and the Gamepad API axis numbers for this board are unconfirmed on every system (see Browser support).
 
 ## Calibration: making a lever read 0% and 100% at its stops
 
 A pot (the sensor inside each handle) rarely reaches both ends of its electrical range. On the real board the blue
-handle only travels from about 8% to 97% of 0..1023, so without help it would never read 0% or 100%. Each lever's
+handle only travels from raw 83 to about 97% of 0..1023, so without help it would never read 0% or 100%. Each lever's
 mapping entry can carry the **raw counts at its two stops**:
 
 ```js
-{ type: 'axis', axis: 'Rx', invert: false, min: 82, max: 992 }    // blue handle: raw 82 = 0, raw 992 = 1
+{ type: 'axis', axis: 'Rx', invert: false, min: 83, max: 992 }    // blue handle: raw 83 = 0, raw 992 = 1
 ```
 
 A raw value at or past `min` reads 0, at or past `max` reads 1, and everything between scales evenly. The flip
@@ -118,12 +136,12 @@ A raw value at or past `min` reads 0, at or past `max` reads 1, and everything b
 
 | Control | Axis | Default `min` .. `max` | Why |
 | --- | --- | --- | --- |
-| `throttle` (black) | `Ry` | 82 .. 1023 | about 8% .. 100% observed |
-| `prop` (blue) | `Rx` | 82 .. 992 | about 8% .. 97% observed |
-| `mixture` (red) | `Rz` | 82 .. 992 | about 8% .. 97% observed |
-| `trim` | `Slider` | 0 .. 1023 | travel not measured yet |
+| `throttle` (black) | `Ry` | 78 .. 1023 | raw 78 seen pulled out; about 100% pushed forward |
+| `prop` (blue) | `Rx` | 83 .. 992 | raw 83 seen pulled out; about 97% pushed forward |
+| `mixture` (red) | `Rz` | 80 .. 992 | raw 80 seen pulled out; about 97% pushed forward |
+| `trim` | `Slider` | 0 .. 1023 | raw 0 seen slid up; 100% reached slid down |
 
-(8% of 1023 is 82; 97% is 992.) Units differ, so check yours: watch the raw numbers in the lab's raw log or in
+(97% of 1023 is 992.) Units differ, so check yours: watch the raw numbers in the lab's raw log or in
 **Copy report** while you move each lever to both stops, then type them into the **raw min / raw max** boxes in the
 demo's mapping table, or call `setMapping`. Leave both out (or clear the boxes) to use the full range. On the
 Gamepad API path there are no raw numbers, so the library works them back from the 0..1 axis with the entry's
@@ -173,7 +191,7 @@ Quit any simulator first (it may hold the device). Write down "yes" or what you 
    should say about 1000 reports a second.
 4. Move each handle from one stop to the other, watching the picture and the mapping table's values. Does each one
    read **0% at one stop and 100% at the other**? If not, note the raw numbers at the stops (raw log) and type them
-   into **raw min / raw max**. Does **pushed in** read 100%? If not, tick **Flip** and write down which ones.
+   into **raw min / raw max**. Does **pushed forward** read 100%, as on the first board? If not, tick **Flip** and write down which ones.
 5. Roll the trim wheel to both ends. Note the raw numbers at each end and which way counts up.
 6. Push the flaps switch up and down. The table should say `up` and `down`, and "Buttons held" should show 2 and 4.
 7. Press the buttons in the blue and red handles. Do buttons 1 or 3 (or anything else) change?
@@ -269,13 +287,14 @@ levers.reconnect();                                      // next visit: reopens 
 
 | Control | Default | From |
 | --- | --- | --- |
-| `throttle` (black handle) | axis `Ry`, raw 82 .. 1023 | real board; name from the color code |
-| `prop` (blue handle) | axis `Rx`, raw 82 .. 992 | real board; name from the color code |
-| `mixture` (red handle) | axis `Rz`, raw 82 .. 992 | real board; name from the color code |
+| `throttle` (black handle) | axis `Ry`, raw 78 .. 1023 | real board; name from the color code |
+| `prop` (blue handle) | axis `Rx`, raw 83 .. 992 | real board; name from the color code |
+| `mixture` (red handle) | axis `Rz`, raw 80 .. 992 | real board; name from the color code |
 | `trim` | axis `Slider` (the first one), raw 0 .. 1023 | real board |
 | `flaps` | button 2 = up, button 4 = down | real board |
 
-Nothing is flipped, because the forward direction is not confirmed. Axes are named (`'Ry'`) rather than numbered,
+Nothing is flipped: on the real board a handle pushed forward reads high (100%), and the trim wheel reads 0% slid
+up and 100% slid down. Axes are named (`'Ry'`) rather than numbered,
 so the same table works on WebHID and on the Gamepad API in Chromium on macOS and Windows. An axis can also be a
 number: its place in the device's axis order (WebHID: `0 Rx, 1 Ry, 2 Rz, 3 Slider, 4 Slider2` for this board;
 Gamepad API: the `axes[]` index). **Teach** stores numbers. The second Slider is called `Slider2`.
@@ -350,6 +369,10 @@ firmware.
 
 ## Changes
 
+- **0.3.1**: more from the real board. Lever direction confirmed (pulled out = low, so forward reads 100% with no
+  flip); trim direction recorded (slid down = 100%, slid up = raw 0); calibration minimums from the logged stops
+  (black 78, blue 83, red 80); byte 0 reads 0x40 at rest, and a test proves the padding bit is never a button; the
+  pretend controller starts at the logged line `40 53 00 4e 00 50 00 00 00 00 00`.
 - **0.3.0**: matches a real board. Real description and ids (04d8:e7e5) in the chooser filter and the pretend
   controller; levers named by handle color, default axes Rx / Ry / Rz / Slider; flaps on buttons 2 (up) and 4 (down)
   instead of a hat; per-lever calibration from the observed travel; repeated reports are counted, not decoded; lever

@@ -1,16 +1,19 @@
 // levers.js - the power lever controller: its controls, the starting mapping, and a PowerLevers class.
 //
 // Left to right: an elevator trim wheel, three push-pull levers (black, blue and red handles) and a flaps switch
-// that springs back to center. To the computer it is a plain USB joystick. What a real board reported (see README "Seen on a real
-// board"): vendor 0x04d8 product 0xe7e5, named "FlightSimStuff Controller"; input report id 0, 11 bytes:
-//   byte 0      buttons 1-4 in bits 0-3 (bits 4-7 padding); flaps down = button 4, flaps up = button 2
-//   bytes 1-2   Rx      blue handle    (moves about 8% .. 97% of 0..1023)
-//   bytes 3-4   Ry      black handle  (about 8% .. 100%)
-//   bytes 5-6   Rz      red handle     (about 8% .. 97%)
-//   bytes 7-8   Slider  trim wheel
+// that springs back to center. To the computer it is a plain USB joystick. What a real board reported (see README
+// "Seen on a real board"): vendor 0x04d8 product 0xe7e5, named "FlightSimStuff Controller"; input report id 0,
+// 11 bytes:
+//   byte 0      buttons 1-4 in bits 0-3 (bits 4-7 padding, NOT always zero: 0x40 at rest); flaps down = button 4,
+//               flaps up = button 2
+//   bytes 1-2   Rx      blue handle  (pulled out: raw 83; pushed forward: about 97%)
+//   bytes 3-4   Ry      black handle (pulled out: raw 78; pushed forward: about 100%)
+//   bytes 5-6   Rz      red handle   (pulled out: raw 80; pushed forward: about 97%)
+//   bytes 7-8   Slider  trim wheel   (slid up all the way: raw 0; slid down: 100%)
 //   bytes 9-10  Slider  (a second one; nothing seen moving it)
 // The board sends a report about every millisecond even when nothing moves; the Controller ignores repeats.
-// Which way is "forward" for each lever is not confirmed: Flip in the demo, or invert: true.
+// Direction (seen on the real board): pulling a handle out toward you lowers its value, so with invert: false a
+// handle pushed forward reads 100%. Which trim direction is nose up is not confirmed.
 import { Controllers } from './controllers.js';
 import { createMockDevices } from './mock.js';
 import { VERSION } from './index.js';
@@ -29,20 +32,21 @@ export const LEVER_CONTROLS = [
 /** Lever control names by handle color: LEVER_BY_COLOR.black === 'throttle'. */
 export const LEVER_BY_COLOR = { black: 'throttle', blue: 'prop', red: 'mixture' };
 
-// The raw range each lever was seen to travel on a real board (logical range 0..1023): about 8% to 97% or 100%.
-// 8% of 1023 = 82, 97% = 992. A lever at either stop then reads 0 or 1. The trim wheel's travel was not reported,
-// so it keeps the full range. Adjust per unit with setMapping (or the raw min/max boxes in the demo).
+// The raw range each lever was seen to travel on a real board (logical range 0..1023). The minimums are the raw
+// values read with each handle pulled back to its stop (78, 83, 80); the maximums are about 97% (992) or 100%
+// (1023). The trim wheel was seen at raw 0 and at 100%. A lever at either stop then reads 0 or 1. Adjust per unit
+// with setMapping (or the raw min/max boxes in the demo).
 export const LEVER_LOGICAL_MAX = 1023;
 export const OBSERVED_LEVER_RANGES = {
-  throttle: { min: 82, max: 1023 },       // black handle, Ry: about 8% .. 100%
-  prop: { min: 82, max: 992 },            // blue handle, Rx: about 8% .. 97%
-  mixture: { min: 82, max: 992 },         // red handle, Rz: about 8% .. 97%
-  trim: { min: 0, max: 1023 },            // trim wheel, Slider: travel not reported yet
+  throttle: { min: 78, max: 1023 },       // black handle, Ry: raw 78 pulled out .. about 100% forward
+  prop: { min: 83, max: 992 },            // blue handle, Rx: raw 83 pulled out .. about 97% forward
+  mixture: { min: 80, max: 992 },         // red handle, Rz: raw 80 pulled out .. about 97% forward
+  trim: { min: 0, max: 1023 },            // trim wheel, Slider: raw 0 slid up all the way .. 100% slid down
 };
 
 // Axes are named, not numbered, so the same table works on WebHID and on the Gamepad API path in Chromium on
-// macOS and Windows (which puts Rx at axes[3], Ry at 4, Rz at 5, Slider at 6). invert: false everywhere because
-// the forward direction is not confirmed yet.
+// macOS and Windows (which puts Rx at axes[3], Ry at 4, Rz at 5, Slider at 6). invert: false everywhere: on the
+// real board a handle pushed forward reads high, and the trim wheel reads 0 slid up and 100% slid down.
 export const DEFAULT_LEVER_MAPPING = {
   throttle: { type: 'axis', axis: 'Ry', invert: false, ...OBSERVED_LEVER_RANGES.throttle },
   prop: { type: 'axis', axis: 'Rx', invert: false, ...OBSERVED_LEVER_RANGES.prop },
@@ -59,7 +63,8 @@ export const LEVER_PRODUCT_ID = 0xe7e5;
 export const LEVER_FILTERS = [{ vendorId: LEVER_VENDOR_ID, productId: LEVER_PRODUCT_ID }];
 
 // The real board's HID description, item for item, as the browser handed it over (see README). The pretend
-// controller uses it, so the mock and the hardware decode through the same code.
+// controller uses it, so the mock and the hardware decode through the same code. Bits 4-7 of byte 0 are padding;
+// the real board sets bit 6 (0x40) there, so only bits 0-3 are ever read as buttons.
 const u = (pageId, id) => ((pageId << 16) | id) >>> 0;
 export const MOCK_LEVER_COLLECTIONS = [{
   usagePage: 0x01, usage: 0x04, type: 1, children: [], outputReports: [], featureReports: [],
@@ -84,8 +89,10 @@ export class PowerLevers extends Controllers {
 const axisOf = (m, e) => (typeof e.axis === 'number' ? m.axisOrder[e.axis] : e.axis);
 
 /**
- * n pretend controllers with the real board's description and ids. By default each one repeats its report every
- * 4 ms while open, like the real board (opts.chatterMs: 0 turns that off). Mock methods: setLever(name, 0..1) moves
+ * n pretend controllers with the real board's description and ids. They start the way a real board was logged
+ * (handles pulled back: Rx 83, Ry 78, Rz 80; trim slid up: 0; byte 0 = 0x40, a padding bit set), so the first
+ * report is 40 53 00 4e 00 50 00 00 00 00 00. By default each one repeats its report every 4 ms while open, like
+ * the real board (opts.chatterMs: 0 turns that off; opts.paddingBytes: {} clears the padding bit). Mock methods: setLever(name, 0..1) moves
  * a lever to that CONTROL value through the default mapping (calibration and flip included), leverValue(name),
  * flaps('up'|'down'|'center') holds button 2 or 4; plus everything from createMockDevices (axis, press ...).
  */
@@ -94,8 +101,8 @@ export function createMockLevers(n = 1, opts = {}) {
   const start = (name, v) => (r[name].min + v * (r[name].max - r[name].min)) / LEVER_LOGICAL_MAX;
   const bus = createMockDevices(n, {
     collections: MOCK_LEVER_COLLECTIONS, productName: 'FlightSimStuff Controller (mock)', vendorId: LEVER_VENDOR_ID, productId: LEVER_PRODUCT_ID,
-    startAxes: { Ry: start('throttle', 0), Rx: start('prop', 1), Rz: start('mixture', 1), Slider: 0.5 },   // idle, full, full, middle
-    chatterMs: 4, ...opts,
+    startAxes: { Ry: start('throttle', 0), Rx: start('prop', 0), Rz: start('mixture', 0), Slider: start('trim', 0) },   // all pulled back, trim up
+    chatterMs: 4, paddingBytes: { 0: 0x40 }, ...opts,
   });
   for (const m of bus.devices) {
     m.setLever = (name, value) => {

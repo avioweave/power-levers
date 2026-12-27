@@ -35,7 +35,10 @@ check('title', (await page.title()) === 'AvioWeave Power Levers demo');
 await page.click('#pretend');
 await page.waitForSelector('.card .p-throttle');
 let v = await values();
-check('starting positions from the first report', v.throttle === 0 && v.prop === 1 && v.flaps === 'center', JSON.stringify(v));
+check('starting positions from the first report (all pulled back, trim slid up)', v.throttle === 0 && v.prop === 0 && v.mixture === 0 && v.trim === 0 && v.flaps === 'center', JSON.stringify(v));
+{ const first = await page.evaluate(() => [...window.demo.cards.keys()][0].rawLog[0].hex);
+  check('first raw report is the logged real-board line (0x40 padding bit set)', first === '40 53 00 4e 00 50 00 00 00 00 00', first);
+  check('padding bit is not a button: Buttons held: none', /Buttons held: none/.test(await page.textContent('.card .readout'))); }
 // throttle pushed all the way in: its black knob sits high (near the face); pulled out: low
 const knobAt = async (x) => { for (let y = 160; y < 350; y += 2) { const p = await pixel(x + 20, y); if (p[0] > 120 && p[1] > 120 && p[2] > 120 && p[0] < 150) return y; } return -1; };
 await setRange('.card .p-throttle', 1000); await wait();
@@ -69,7 +72,7 @@ await wait(300);
 await page.click('.card .copy'); await wait();
 const copied = await page.evaluate(() => window.demo.lastCopy);
 const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
-check('Copy report: descriptor, mapping, raw reports', /== Ask the device/.test(copied) && /throttle \(lever\): axis Ry \(raw 82\.\.1023\)/.test(copied) && /prop \(lever\): axis Rx \(raw 82\.\.992\)/.test(copied)
+check('Copy report: descriptor, mapping, raw reports', /== Ask the device/.test(copied) && /throttle \(lever\): axis Ry \(raw 78\.\.1023\)/.test(copied) && /prop \(lever\): axis Rx \(raw 83\.\.992\)/.test(copied) && /mixture \(lever\): axis Rz \(raw 80\.\.992\)/.test(copied)
   && /trim \(lever\): axis Slider \(raw 0\.\.1023\)/.test(copied) && /flaps \(updown\): buttons 2 \(up\) \/ 4 \(down\)/.test(copied)
   && /Axis order \("axis N" in the mapping\): 0 Rx, 1 Ry, 2 Rz, 3 Slider, 4 Slider2/.test(copied) && /Reports: \d+ received/.test(copied) && /== Raw reports/.test(copied), copied.split('\n').filter((l) => /lever|updown|Axis order/.test(l)).join(' | '));
 check('Copy report reached the clipboard', clip === copied);
@@ -78,14 +81,14 @@ check('Copy report reached the clipboard', clip === copied);
 await page.click('.row-prop .teach'); await wait();
 check('Teach prompt names the handle by color', /Move the blue handle \(propeller\)/.test(await page.textContent('.card .prompt')));
 await setRange('.card .p-trim', 50); await wait();
-check('Teach learned axis 3 (Slider), kept the calibration', JSON.stringify(await page.evaluate(() => window.demo.pretend.device.mapping.prop)) === JSON.stringify({ type: 'axis', axis: 3, invert: false, min: 82, max: 992 }));
+check('Teach learned axis 3 (Slider), kept the calibration', JSON.stringify(await page.evaluate(() => window.demo.pretend.device.mapping.prop)) === JSON.stringify({ type: 'axis', axis: 3, invert: false, min: 83, max: 992 }));
 await page.check('.row-prop .flip'); await wait();
 check('Flip box flips the lever', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.invert)) === true);
 await page.click('.resetMap'); await wait();
 check('Back to the default', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.axis)) === 'Rx');
 check('mapping table shows named axes with their place', /axis 1 \(Ry\)/.test(await page.$eval('.row-throttle .f-axis', (s) => s.selectedOptions[0].textContent))
   && /axis 0 \(Rx\)/.test(await page.$eval('.row-prop .f-axis', (s) => s.selectedOptions[0].textContent)) && !(await page.isChecked('.row-throttle .flip')) && !(await page.isChecked('.row-trim .flip')));
-check('calibration boxes show the observed travel', (await page.inputValue('.row-prop .f-min')) === '82' && (await page.inputValue('.row-prop .f-max')) === '992' && (await page.inputValue('.row-throttle .f-max')) === '1023');
+check('calibration boxes show the observed travel', (await page.inputValue('.row-prop .f-min')) === '83' && (await page.inputValue('.row-throttle .f-min')) === '78' && (await page.inputValue('.row-mixture .f-min')) === '80' && (await page.inputValue('.row-prop .f-max')) === '992' && (await page.inputValue('.row-throttle .f-max')) === '1023');
 await page.fill('.row-mixture .f-max', '900'); await page.dispatchEvent('.row-mixture .f-max', 'change'); await wait();
 check('raw max box changes the calibration', (await page.evaluate(() => window.demo.pretend.device.mapping.mixture.max)) === 900);
 await page.click('.resetMap'); await wait();

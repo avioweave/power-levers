@@ -7,7 +7,7 @@ export const PICTURE_H = 360;
 
 /**
  * What the picture shows, from a Controller: lever values 0..1 and the flaps switch. The picture draws 1 as pushed
- * all the way in; which physical direction a real lever counts up is not confirmed yet (Flip in the mapping table).
+ * all the way in (forward), which is how a real board counts: pulling a handle out lowers its value.
  */
 export function viewState(device) {
   const v = device?.values || {};

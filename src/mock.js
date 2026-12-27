@@ -47,7 +47,12 @@ function makeMock(opts, index) {
     sendFeatureReport: refuse('featureCalls'),
     sendReport: refuse('outputCalls'),
   });
-  const bytes = () => encodeInputReport(layout, reportId, { buttons: pressed, axes, hats });
+  // opts.paddingBytes { byteIndex: bits }: OR these bits into every report (real boards may set padding bits)
+  const bytes = () => {
+    const u8 = encodeInputReport(layout, reportId, { buttons: pressed, axes, hats });
+    for (const [i, bits] of Object.entries(opts.paddingBytes || {})) if (i < u8.length) u8[i] |= bits;
+    return u8;
+  };
   function send() {
     revealed = true;
     if (!hidDevice.opened) return;
@@ -120,7 +125,7 @@ function makeMock(opts, index) {
 /**
  * n pretend devices behind one pretend navigator.hid (and a pretend navigator.getGamepads()).
  * opts: { collections (required), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed,
- *         gamepadHat ('axis' | 'dpad'), gamepadAxes ('usage' default | 'packed'), chatterMs }
+ *         gamepadHat ('axis' | 'dpad'), gamepadAxes ('usage' default | 'packed'), chatterMs, paddingBytes }
  */
 export function createMockDevices(n = 1, opts = {}) {
   const mocks = Array.from({ length: n }, (_, i) => makeMock(opts, i));

@@ -1,6 +1,6 @@
 // AvioWeave Power Levers: read a USB throttle / propeller / mixture controller with trim wheel and flaps switch
 // from a web page. Plain ES modules, no build step. Input only: the library never sends anything to the device.
-export const VERSION = '0.3.0';
+export const VERSION = '0.3.1';
 
 export { PowerLevers, LEVER_CONTROLS, LEVER_BY_COLOR, DEFAULT_LEVER_MAPPING, OBSERVED_LEVER_RANGES, LEVER_LOGICAL_MAX, MOCK_LEVER_COLLECTIONS, LEVER_FILTERS, LEVER_VENDOR_ID, LEVER_PRODUCT_ID, createMockLevers } from './levers.js';
 export { Controllers, GAME_CONTROLLER_FILTERS } from './controllers.js';

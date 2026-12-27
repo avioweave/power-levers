@@ -26,7 +26,7 @@ function pretendControls(mock) {
 startDemo({
   name: 'power lever controller', Library: PowerLevers, createMock: createMockLevers, pictureSize: [PICTURE_W, PICTURE_H],
   drawPicture, viewState, pretendControls,
-  mappingHint: 'The table starts with what a real board reported: black handle Ry, blue handle Rx, red handle Rz, trim wheel on the first Slider, flaps up on button 2 and down on button 4, and each lever\'s raw travel (about 8% to 97-100%). The names throttle, propeller and mixture come from the usual light-aircraft color code (black, blue, red), which matches this board\'s left-to-right order. Which way each lever counts up is not confirmed yet: tick Flip if a lever reads backwards, or click Teach and follow the prompt.',
+  mappingHint: 'The table starts with what a real board reported: black handle Ry, blue handle Rx, red handle Rz, trim wheel on the first Slider, flaps up on button 2 and down on button 4, and each lever\'s raw travel (raw 78-83 pulled out, about 97-100% pushed forward). On the real board a handle pushed forward reads 100% and the trim wheel reads 0% slid up, 100% slid down. The names throttle, propeller and mixture come from the usual light-aircraft color code (black, blue, red), which matches this board\'s left-to-right order. If your unit reads backwards, tick Flip; if a control is on another axis, click Teach and follow the prompt.',
   resetLabel: 'Back to the default',
   pretendNote: 'the real board\'s description and ids, repeating its report every few ms',
 });

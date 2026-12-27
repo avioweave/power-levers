@@ -22,7 +22,7 @@ const near = (a, b, eps = 0.002) => Math.abs(a - b) < eps;
 test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
-  assert.equal(VERSION, '0.3.0');
+  assert.equal(VERSION, '0.3.1');
   assert.equal(pkg.name, '@lewismoten/avioweave-power-levers');
 });
 
@@ -46,40 +46,72 @@ test('the real board description: report id 0, 11 bytes, buttons 1-4, Rx Ry Rz S
   assert.deepEqual(f.raw, { Rx: 82, Ry: 1023, Rz: 992, Slider: 512, Slider2: 0 });
 });
 
-test('first report gives every control its starting position; levers at the observed stops read 0 and 1', async () => {
+test('first report matches the real board at rest: handles pulled back, trim slid up, byte 0 = 0x40', async () => {
   const { d, m } = await setup();
+  assert.deepEqual([...m.bytes], [0x40, 0x53, 0x00, 0x4e, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00]);   // the logged line
   assert.equal(d.values.throttle, 0);
-  assert.equal(d.values.prop, 1);
-  assert.equal(d.values.mixture, 1);
-  assert.ok(near(d.values.trim, 0.5));
+  assert.equal(d.values.prop, 0);
+  assert.equal(d.values.mixture, 0);
+  assert.equal(d.values.trim, 0);
   assert.equal(d.values.flaps, 'center');
   assert.deepEqual(LEVER_CONTROLS.map((c) => c.name), ['throttle', 'prop', 'mixture', 'trim', 'flaps']);
-  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.3\.0/);
+  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.3\.1/);
   assert.equal(d.id, 'levers 1');
-  assert.deepEqual([...m.bytes.slice(1, 7)], [0xe0, 0x03, 0x52, 0x00, 0xe0, 0x03]);   // Rx 992, Ry 82, Rz 992
+  assert.equal(d.frame.buttons.size, 0, 'the set padding bit is not a button');
+});
+
+test('byte 0: buttons come from bits 0-3 only; a set padding bit (0x40) is never a press', () => {
+  const layout = inputLayout(MOCK_LEVER_COLLECTIONS);
+  const line = (b0) => Uint8Array.from([b0, 0x53, 0x00, 0x4e, 0x00, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const rest = decodeInputReport(layout, 0, line(0x40));
+  assert.deepEqual([...rest.buttons], []);
+  assert.deepEqual(rest.raw, { Rx: 83, Ry: 78, Rz: 80, Slider: 0, Slider2: 0 });
+  assert.deepEqual([...decodeInputReport(layout, 0, line(0x42)).buttons], [2]);           // Button 2 = on
+  assert.deepEqual([...decodeInputReport(layout, 0, line(0xf0)).buttons], []);            // every padding bit set
+  assert.deepEqual([...decodeInputReport(layout, 0, line(0xfa)).buttons].sort(), [2, 4]);
+  assert.deepEqual(layout.get(0).fields.filter((f) => f.kind === 'button').map((f) => [f.number, f.offset]), [[1, 0], [2, 1], [3, 2], [4, 3]]);
+  // through the default mapping: 0x40 -> 0x42 -> 0x40 is flaps up, then center (the logged press)
+  const frame = (b0) => decodeInputReport(layout, 0, line(b0));
+  const flaps = LEVER_CONTROLS.filter((c) => c.name === 'flaps');
+  assert.deepEqual(controlEvents(flaps, DEFAULT_LEVER_MAPPING, frame(0x40), frame(0x42)), [{ kind: 'updown', control: 'flaps', position: 'up' }]);
+  assert.deepEqual(controlEvents(flaps, DEFAULT_LEVER_MAPPING, frame(0x42), frame(0x40)), [{ kind: 'updown', control: 'flaps', position: 'center' }]);
+  // the levers at those raw values read 0 (pulled back), the trim at raw 0 reads 0 (slid up)
+  for (const [name, m] of Object.entries(DEFAULT_LEVER_MAPPING)) if (m.type === 'axis') assert.equal(leverValue(rest, m), 0, name);
 });
 
 test('default mapping: blue Rx = prop, black Ry = throttle, red Rz = mixture, Slider = trim, flaps buttons 2 up / 4 down', () => {
   assert.deepEqual(DEFAULT_LEVER_MAPPING, {
-    throttle: { type: 'axis', axis: 'Ry', invert: false, min: 82, max: 1023 },
-    prop: { type: 'axis', axis: 'Rx', invert: false, min: 82, max: 992 },
-    mixture: { type: 'axis', axis: 'Rz', invert: false, min: 82, max: 992 },
+    throttle: { type: 'axis', axis: 'Ry', invert: false, min: 78, max: 1023 },
+    prop: { type: 'axis', axis: 'Rx', invert: false, min: 83, max: 992 },
+    mixture: { type: 'axis', axis: 'Rz', invert: false, min: 80, max: 992 },
     trim: { type: 'axis', axis: 'Slider', invert: false, min: 0, max: 1023 },
     flaps: { type: 'buttons', up: 2, down: 4 },
   });
-  assert.deepEqual(OBSERVED_LEVER_RANGES.prop, { min: 82, max: 992 });
+  assert.deepEqual(OBSERVED_LEVER_RANGES, { throttle: { min: 78, max: 1023 }, prop: { min: 83, max: 992 }, mixture: { min: 80, max: 992 }, trim: { min: 0, max: 1023 } });
   // levers are named by handle color first; throttle / propeller / mixture are the default names
   assert.deepEqual(LEVER_BY_COLOR, { black: 'throttle', blue: 'prop', red: 'mixture' });
   assert.deepEqual(LEVER_CONTROLS.filter((c) => c.color).map((c) => [c.color, c.label]), [
     ['black', 'the black handle (throttle)'], ['blue', 'the blue handle (propeller)'], ['red', 'the red handle (mixture)']]);
 });
 
+test('direction: pulling a handle out lowers the value, so forward reads 100%; trim slid down reads 100%', async () => {
+  const { d, m } = await setup();
+  for (const [name, axis, out] of [['throttle', 'Ry', 78], ['prop', 'Rx', 83], ['mixture', 'Rz', 80]]) {
+    assert.equal(DEFAULT_LEVER_MAPPING[name].invert, false);
+    m.axis(axis, DEFAULT_LEVER_MAPPING[name].max / 1023); assert.equal(d.values[name], 1, `${name} forward`);
+    m.axis(axis, out / 1023); assert.equal(d.values[name], 0, `${name} pulled out`);
+  }
+  m.axis('Slider', 1); assert.equal(d.values.trim, 1);          // slid down: Slider 100%
+  m.axis('Slider', 3 / 1023); assert.ok(d.values.trim < 0.01);   // the logged "Slider = 3" on the way up
+  m.axis('Slider', 0); assert.equal(d.values.trim, 0);           // slid up all the way: raw 0
+});
+
 test('calibration: raw at or past a stop clamps to 0 or 1, the middle scales between the stops', async () => {
   const { d, m } = await setup();
   const raw = (name, r) => m.axis(name, r / 1023);
-  raw('Rx', 82); assert.equal(d.values.prop, 0);
+  raw('Rx', 83); assert.equal(d.values.prop, 0);
   raw('Rx', 40); assert.equal(d.values.prop, 0);            // below the stop
-  raw('Rx', 537); assert.ok(near(d.values.prop, 0.5));        // (82 + 992) / 2
+  raw('Rx', 537); assert.ok(near(d.values.prop, 0.5));        // about (83 + 992) / 2
   raw('Rx', 992); assert.equal(d.values.prop, 1);
   raw('Ry', 1023); assert.equal(d.values.throttle, 1);
   raw('Rz', 1000); assert.equal(d.values.mixture, 1);         // past the stop
@@ -149,10 +181,10 @@ test('noise and drift: one-count flicker sends nothing, a slow drift still gets 
 
 test('Teach learns a lever by axis number and keeps its calibration; Flip works', async () => {
   const { d, m } = await setup();
-  const p = d.teach('trim'); await tick(); m.axis('Rz', 0.2);
+  const p = d.teach('trim'); await tick(); m.axis('Rz', 0.8);
   assert.deepEqual(await p, { type: 'axis', axis: 2, invert: false, min: 0, max: 1023 });
   const q = d.teach('prop'); await tick(); m.axis('Ry', 0.9);
-  assert.deepEqual(await q, { type: 'axis', axis: 1, invert: false, min: 82, max: 992 });
+  assert.deepEqual(await q, { type: 'axis', axis: 1, invert: false, min: 83, max: 992 });
   d.resetMapping();
   assert.equal(d.mapping.prop.axis, 'Rx');
 });
