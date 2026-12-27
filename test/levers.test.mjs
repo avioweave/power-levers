@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   PowerLevers, createMockLevers, LEVER_CONTROLS, VERSION, DEFAULT_LEVER_MAPPING, LEVER_FILTERS, LEVER_VENDOR_ID, LEVER_PRODUCT_ID,
   OBSERVED_LEVER_RANGES, LEVER_BY_COLOR, GAME_CONTROLLER_FILTERS, MOCK_LEVER_COLLECTIONS, inputLayout, layoutSummary, describeDevice, decodeInputReport,
-  controlEvents, leverValue, gamepadFrame,
+  controlEvents, leverValue, gamepadFrame, trimPitch, trimLabels, TRIM_NOSE_UP_AT, DEFAULT_TRIM_NOSE_UP_AT,
 } from '../src/index.js';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +22,7 @@ const near = (a, b, eps = 0.002) => Math.abs(a - b) < eps;
 test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
-  assert.equal(VERSION, '0.3.1');
+  assert.equal(VERSION, '0.4.0');
   assert.equal(pkg.name, '@lewismoten/avioweave-power-levers');
 });
 
@@ -55,7 +55,7 @@ test('first report matches the real board at rest: handles pulled back, trim sli
   assert.equal(d.values.trim, 0);
   assert.equal(d.values.flaps, 'center');
   assert.deepEqual(LEVER_CONTROLS.map((c) => c.name), ['throttle', 'prop', 'mixture', 'trim', 'flaps']);
-  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.3\.1/);
+  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.4\.0/);
   assert.equal(d.id, 'levers 1');
   assert.equal(d.frame.buttons.size, 0, 'the set padding bit is not a button');
 });
@@ -220,4 +220,44 @@ test('Gamepad API fallback: Chromium places Rx Ry Rz Slider at axes[3..6]; the n
   assert.ok(near(d.values.throttle, 0.6, 0.005));
   assert.equal(d.values.flaps, 'down');
   levers.stopGamepad();
+});
+
+test("trim direction: default 'down' (wheel down = 100% = nose up), 'up' flips it; middle is neutral", async () => {
+  assert.deepEqual(TRIM_NOSE_UP_AT, ['down', 'up']);
+  assert.equal(DEFAULT_TRIM_NOSE_UP_AT, 'down');
+  // the pure helpers
+  assert.deepEqual([trimPitch(1), trimPitch(0), trimPitch(0.5), trimPitch(0.75)], [1, -1, 0, 0.5]);
+  assert.deepEqual([trimPitch(1, 'up'), trimPitch(0, 'up'), trimPitch(0.5, 'up'), trimPitch(0.75, 'up')], [-1, 1, 0, -0.5]);
+  assert.equal(trimPitch(null), null);
+  assert.deepEqual(trimLabels(), { top: 'NOSE DOWN', bottom: 'NOSE UP' });
+  assert.deepEqual(trimLabels('up'), { top: 'NOSE UP', bottom: 'NOSE DOWN' });
+  assert.throws(() => trimPitch(0.5, 'sideways'), /trimNoseUpAt must be 'down' or 'up'/);
+  // the library option, the per-controller override and the 'trim' event
+  const { levers, d, m } = await setup();
+  assert.equal(levers.trimNoseUpAt, 'down');
+  assert.equal(d.trimNoseUpAt, 'down');
+  const seen = [];
+  d.addEventListener('trim', (e) => seen.push(e.detail));
+  m.setLever('trim', 1);                                              // wheel slid down
+  assert.equal(d.values.trim, 1);
+  assert.equal(d.trimPitch(), 1);                                     // full nose up
+  assert.deepEqual(seen.at(-1), { value: 1, pitch: 1, noseUpAt: 'down' });
+  levers.trimNoseUpAt = 'up';                                         // library setting flips every controller
+  assert.equal(d.trimNoseUpAt, 'up');
+  assert.equal(d.values.trim, 1, 'the raw trim value never changes with the setting');
+  assert.equal(d.trimPitch(), -1);                                    // now full nose down
+  m.setLever('trim', 0);
+  assert.deepEqual(seen.at(-1), { value: 0, pitch: 1, noseUpAt: 'up' });
+  d.trimNoseUpAt = 'down';                                            // per-controller override
+  assert.equal(levers.trimNoseUpAt, 'up');
+  assert.equal(d.trimPitch(), -1);
+  d.trimNoseUpAt = null;                                              // back to the library's setting
+  assert.equal(d.trimNoseUpAt, 'up');
+  assert.throws(() => { levers.trimNoseUpAt = 'left'; }, /must be 'down' or 'up'/);
+  const bus2 = createMockLevers(1, { chatterMs: 0 });
+  const up = new PowerLevers({ hid: bus2.hid, gamepads: null, trimNoseUpAt: 'up' });
+  const d2 = await up.connect(); await tick();
+  assert.equal(d2.trimNoseUpAt, 'up');
+  assert.equal(d2.trimPitch(), 1);                                    // the mock starts with the wheel slid up
+  assert.throws(() => new PowerLevers({ hid: bus2.hid, trimNoseUpAt: 'top' }), /must be 'down' or 'up'/);
 });

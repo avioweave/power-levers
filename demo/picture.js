@@ -2,6 +2,8 @@
 // order left to right: the trim wheel in its tall housing with a pointer, the black, blue and red push-pull handles
 // (default names throttle, propeller, mixture) sliding in and out of the front face, and the flaps switch. Not to scale; drawn from the maker's
 // description and product photo layout (looked at, not copied).
+import { trimLabels, trimPitch } from '../src/levers.js';
+
 export const PICTURE_W = 760;
 export const PICTURE_H = 360;
 
@@ -12,7 +14,9 @@ export const PICTURE_H = 360;
 export function viewState(device) {
   const v = device?.values || {};
   const num = (x) => (typeof x === 'number' ? x : null);
-  return { throttle: num(v.throttle), prop: num(v.prop), mixture: num(v.mixture), trim: num(v.trim), flaps: v.flaps || 'center' };
+  const noseUpAt = device?.trimNoseUpAt || 'down';
+  return { throttle: num(v.throttle), prop: num(v.prop), mixture: num(v.mixture), trim: num(v.trim), flaps: v.flaps || 'center',
+    trimLabels: trimLabels(noseUpAt), trimPitch: trimPitch(num(v.trim), noseUpAt) };
 }
 
 const KNOBS = [                                       // physical order: black, blue, red (after the trim wheel)
@@ -31,8 +35,10 @@ export function drawPicture(ctx, s) {
   ctx.beginPath(); ctx.roundRect(30, 20, 120, 160, 8); ctx.fill(); ctx.stroke();
   ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'center';
 
-  // trim wheel: a ridged wheel edge in a slot, rolled by the trim value, with a pointer over a NOSE DN / UP scale
+  // trim wheel: a ridged wheel edge in a slot, rolled by the trim value, with a pointer on a scale labeled NOSE DOWN /
+  // NOSE UP at its ends (which end is which follows trimNoseUpAt). 100% = wheel slid down = pointer at the bottom.
   const t = s.trim ?? 0.5;
+  const labels = s.trimLabels || trimLabels('down');
   ctx.fillStyle = '#0b0e12'; ctx.fillRect(56, 34, 30, 132);
   ctx.save(); ctx.beginPath(); ctx.rect(56, 34, 30, 132); ctx.clip();
   ctx.strokeStyle = '#6e7681'; ctx.lineWidth = 3;
@@ -41,13 +47,22 @@ export function drawPicture(ctx, s) {
   ctx.restore();
   ctx.strokeStyle = '#8b949e'; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(110, 40); ctx.lineTo(110, 160); ctx.stroke();
-  const py = 160 - t * 120;
+  const py = 40 + t * 120;
+  ctx.font = '600 10px system-ui, sans-serif'; ctx.fillStyle = '#e6edf3';
+  ctx.fillText(labels.top, 90, 15);                    // above the housing
+  ctx.fillText(labels.bottom, 90, 252);                // below the readout
+  ctx.strokeStyle = '#8b949e'; ctx.beginPath(); ctx.moveTo(104, 100); ctx.lineTo(116, 100); ctx.stroke();   // neutral tick
   ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.moveTo(98, py); ctx.lineTo(112, py - 6); ctx.lineTo(112, py + 6); ctx.fill();
   ctx.fillStyle = '#e6edf3'; ctx.fillText('TRIM', 90, 198);
   ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#8b949e';
   ctx.fillText('wheel', 90, 213);
   ctx.font = '13px ui-monospace, monospace'; ctx.fillStyle = '#ffd166';
   ctx.fillText(s.trim === null ? '?' : `${Math.round(t * 100)}%`, 90, 232);
+  if (typeof s.trimPitch === 'number') {
+    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#8b949e';
+    const p = Math.round(s.trimPitch * 100);
+    ctx.fillText(p === 0 ? 'neutral' : `${Math.abs(p)}% nose ${p > 0 ? 'up' : 'down'}`, 90, 270);
+  }
 
   // knobs: shaft length shows how far each is pulled out (value 1 = pushed all the way in)
   for (const k of KNOBS) {

@@ -164,6 +164,29 @@ await page.evaluate(() => window.demo.bus.devices[0].flaps('up'));
 await page.waitForTimeout(200);
 check('game controller path: flaps up from button 2', (await page.evaluate(() => [...window.demo.cards.keys()][0].values.flaps)) === 'up');
 
+// ---- trim direction picker: the picture's NOSE UP / NOSE DOWN labels follow it
+{
+  await page.goto(base); await page.waitForFunction(() => window.demo);
+  await page.click('#pretend'); await page.waitForSelector('.card .trimSense');
+  await page.evaluate(() => {
+    const orig = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) { (window.__texts ||= []).push([String(text), y]); return orig.call(this, text, x, y, ...rest); };
+  });
+  const labels = async (action) => {
+    await page.evaluate(() => { window.__texts = []; }); await action(); await wait();
+    return page.evaluate(() => {
+      const t = window.__texts.filter(([s]) => /^NOSE (UP|DOWN)$/.test(s)).sort((a, b) => a[1] - b[1]);
+      return { top: t[0]?.[0], bottom: t[1]?.[0], pitch: window.__texts.map(([s]) => s).find((s) => /nose|neutral/.test(s)) };
+    });
+  };
+  let l = await labels(() => setRange('.card .p-trim', 1000));  // wheel slid down
+  check('trim picker defaults to wheel down = nose up', (await page.inputValue('.card .trimSense')) === 'down' && /Trim: wheel down =/.test(await page.textContent('.card .trimOption')));
+  check('default labels: NOSE DOWN top, NOSE UP bottom; slid down reads nose up', l.top === 'NOSE DOWN' && l.bottom === 'NOSE UP' && l.pitch === '100% nose up', JSON.stringify(l));
+  l = await labels(() => page.selectOption('.card .trimSense', 'up'));
+  check('picker flips the labels: NOSE UP top, NOSE DOWN bottom', l.top === 'NOSE UP' && l.bottom === 'NOSE DOWN' && l.pitch === '100% nose down', JSON.stringify(l));
+  check('picker sets the controller option', (await page.evaluate(() => window.demo.pretend.device.trimNoseUpAt)) === 'up');
+}
+
 // ---- 6. phone width
 await page.setViewportSize({ width: 390, height: 800 });
 await page.goto(base);

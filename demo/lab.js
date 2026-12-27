@@ -76,6 +76,7 @@ export function startDemo(cfg) {
     const root = el('section', { className: 'card' },
       el('h3', { textContent: pretend ? `Pretend ${cfg.name}` : device.id }, el('small', { textContent: pretend ? ` (${cfg.pretendNote || 'made-up descriptor'}, same code path as WebHID)` : device.source === 'hid' ? ' WebHID' : ' game controller (Gamepad API)' })),
       canvas, readout, rate);
+    if (cfg.cardOptions) root.append(cfg.cardOptions(device, () => draw()));   // device-specific settings (redraws)
     if (pretend && mock) root.append(cfg.pretendControls(mock));
     root.append(
       el('details', { open: true, className: 'mapping' }, el('summary', { textContent: 'Mapping (which axis or button is which control)' }),

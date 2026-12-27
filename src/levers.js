@@ -75,7 +75,44 @@ export const MOCK_LEVER_COLLECTIONS = [{
   ] }],
 }];
 
-/** Finds power lever controllers (WebHID chooser: the known board ids or any joystick; Gamepad API fallback). */
+// Trim direction. The trim wheel holds the airplane's nose up or down so the pilot doesn't have to keep pressure on
+// the controls. The `trim` lever value is the wheel's raw position: 1 (100%) = wheel slid all the way down (toward
+// the pilot), 0 = slid all the way up (seen on the real board). What that MEANS is a setting, trimNoseUpAt:
+//   'down' (default): wheel down (100%) = nose up, wheel up (0%) = nose down. This follows the common light-aircraft
+//                     trim wheel (Cessna style), where rolling the top of the wheel back/down trims nose up.
+//   'up':             the other way round: wheel up (0%) = nose up, wheel down (100%) = nose down.
+// The middle (50%) is neutral either way. The trim lever value itself never changes with this setting; use
+// trimPitch() (or the device's 'trim' event) for "how much nose up".
+export const TRIM_NOSE_UP_AT = ['down', 'up'];
+export const DEFAULT_TRIM_NOSE_UP_AT = 'down';
+
+function checkNoseUpAt(at) {
+  if (!TRIM_NOSE_UP_AT.includes(at)) throw new Error(`trimNoseUpAt must be 'down' or 'up', not ${JSON.stringify(at)}.`);
+  return at;
+}
+
+/**
+ * Trim value (0..1, 1 = wheel slid down) -> pitch trim from -1 (full nose down) through 0 (neutral) to +1 (full nose
+ * up), for the given trimNoseUpAt ('down' default). null if the value is unknown.
+ */
+export function trimPitch(value, noseUpAt = DEFAULT_TRIM_NOSE_UP_AT) {
+  checkNoseUpAt(noseUpAt);
+  if (typeof value !== 'number' || Number.isNaN(value)) return null;
+  const p = noseUpAt === 'down' ? value * 2 - 1 : 1 - value * 2;
+  return Math.round(p * 10000) / 10000 || 0;                    // || 0: no -0
+}
+
+/** The labels for the top and bottom of the trim wheel's travel: 'down' -> { top: 'NOSE DOWN', bottom: 'NOSE UP' }. */
+export function trimLabels(noseUpAt = DEFAULT_TRIM_NOSE_UP_AT) {
+  return checkNoseUpAt(noseUpAt) === 'down' ? { top: 'NOSE DOWN', bottom: 'NOSE UP' } : { top: 'NOSE UP', bottom: 'NOSE DOWN' };
+}
+
+/**
+ * Finds power lever controllers (WebHID chooser: the known board ids or any joystick; Gamepad API fallback).
+ * Extra option: trimNoseUpAt ('down' default | 'up'), see above; change it any time with levers.trimNoseUpAt = 'up'.
+ * Each controller gets trimNoseUpAt (its own override; reads the library's setting until set), trimPitch(), and a
+ * 'trim' event { value, pitch, noseUpAt } after every trim lever event.
+ */
 export class PowerLevers extends Controllers {
   constructor(o = {}) {
     super({
@@ -83,6 +120,28 @@ export class PowerLevers extends Controllers {
       filters: [...LEVER_FILTERS, ...(o.filters || [])],
       library: `AvioWeave Power Levers ${VERSION}`,
     });
+    this._trimNoseUpAt = checkNoseUpAt(o.trimNoseUpAt ?? DEFAULT_TRIM_NOSE_UP_AT);
+  }
+
+  get trimNoseUpAt() { return this._trimNoseUpAt; }
+  set trimNoseUpAt(at) { this._trimNoseUpAt = checkNoseUpAt(at); }
+
+  _add(d) {
+    const lib = this;
+    let own = null;
+    Object.defineProperty(d, 'trimNoseUpAt', {
+      configurable: true, enumerable: true,
+      get: () => own ?? lib.trimNoseUpAt,
+      set: (at) => { own = at === null ? null : checkNoseUpAt(at); },
+    });
+    d.trimPitch = () => trimPitch(d.values.trim, d.trimNoseUpAt);
+    d.addEventListener('lever', (e) => {
+      if (e.detail.control !== 'trim') return;
+      const ev = new Event('trim');
+      ev.detail = { value: e.detail.value, pitch: trimPitch(e.detail.value, d.trimNoseUpAt), noseUpAt: d.trimNoseUpAt };
+      d.dispatchEvent(ev);
+    });
+    return super._add(d);
   }
 }
 

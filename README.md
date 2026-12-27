@@ -15,7 +15,7 @@ Written for the **Flight Sim Stuff "Throttle, Prop & Mixture with Flaps and Trim
 as the "Throttle, Prop, Mixture, T/F Controller"; T/F = trim and flaps). Not made, endorsed or supported by Flight
 Sim Stuff; the name is used only to say which hardware this was written for.
 
-> Status: 0.3.1, early. The USB description, ids and byte layout below were **read from a real board** with the
+> Status: 0.4.0, early. The USB description, ids and byte layout below were **read from a real board** with the
 > AvioWeave USB tester, and the pretend controller now uses exactly that description. The demo itself has been
 > tested against the pretend controller only. The device is hand built in small batches, so another batch may
 > differ: the library reads whatever layout the device describes, and the mapping table can be taught.
@@ -32,8 +32,9 @@ can grab the right one without looking. The usual light-aircraft color code is:
 - **Red = mixture**: how much fuel goes in with the air. In = rich (full fuel). All the way out = "idle cut-off",
   which starves the engine and stops it. That is how you switch off a piston engine.
 
-The **trim wheel** takes the pressure off the controls: roll it until the airplane holds its nose where you want it
-without you pushing or pulling. The **flaps** are panels on the back of the wing that slide out so the airplane can
+The **trim wheel** holds the nose up or down so the pilot doesn't have to keep pressure on the controls. Without
+trim, holding a climb or a slow descent means pushing or pulling the control wheel the whole time; roll the trim
+wheel until the airplane holds its nose where you want it on its own, and you can let go. The **flaps** are panels on the back of the wing that slide out so the airplane can
 fly slower for landing; this switch moves them one notch per press and springs back to the middle.
 
 **This library names the levers by handle color first.** The default names `throttle`, `prop` and `mixture` come
@@ -112,14 +113,44 @@ hand. Nothing else in this section is a guess.
 
 - **Lever names vs colors.** Black = throttle, blue = propeller, red = mixture is the usual light-aircraft color
   code, which matches this board's left-to-right order. It has not been confirmed for this unit.
-- **Which trim direction is nose up or nose down.** The wheel's raw direction is known (slid down = 100%, slid up =
-  0%); which of those pitches the airplane's nose up is not confirmed, so the library makes no claim about it.
+- **Trim: which way is nose up is a choice, not a measurement.** The wheel's raw direction is known (slid down =
+  100%, slid up = 0%). The library's default (wheel down = nose up) follows the common light-aircraft trim wheel;
+  the owner can change it with `trimNoseUpAt: 'up'` or the demo's picker (see "Trim direction").
 - **Buttons 1 and 3.** The description declares four buttons; only 2 (flaps up) and 4 (flaps down) were seen to
   change. Buttons 1 and 3 are not mapped. (The push buttons in the blue and red handles look mechanical; whether
   they reach the computer is unknown.)
 - **The second Slider** (bytes 9-10). Nothing was seen moving it. Not mapped.
 - **Windows and Linux.** The board was read in one browser on one system. Windows and Linux have not been tried,
   and the Gamepad API axis numbers for this board are unconfirmed on every system (see Browser support).
+
+## Trim direction
+
+The `trim` value is simply where the wheel is: **100% = slid all the way down** (toward the pilot), **0% = slid all
+the way up**, as seen on the real board. What that means for the airplane is a setting, `trimNoseUpAt`:
+
+| `trimNoseUpAt` | Wheel down (100%) | Wheel up (0%) | Middle (50%) |
+| --- | --- | --- | --- |
+| `'down'` (default) | nose up | nose down | neutral |
+| `'up'` | nose down | nose up | neutral |
+
+The default follows the common light-aircraft trim wheel: on a Cessna-style wheel, rolling the top of the wheel
+back (down, toward the pilot) trims nose up, and rolling it forward trims nose down. At least one other desktop
+throttle quadrant's trim display puts "Nose Up" at the bottom, too. If your simulator or your habit is the
+other way round, flip it:
+
+```js
+const levers = new PowerLevers({ trimNoseUpAt: 'up' });   // wheel up = nose up
+levers.trimNoseUpAt = 'down';                             // change it any time (every controller follows)
+box.trimNoseUpAt = 'up';                                  // or for one controller only (null = follow the library)
+
+box.trimPitch();                                          // -1 full nose down .. 0 neutral .. +1 full nose up
+box.addEventListener('trim', (e) => console.log(e.detail));   // { value: 0.8, pitch: 0.6, noseUpAt: 'down' }
+trimPitch(0.8, 'down');                                   // 0.6 (pure helper); trimLabels('down') -> { top, bottom }
+```
+
+The setting never changes the `trim` lever value itself, only `trimPitch()`, the `trim` event and the demo's
+picture. In the demo, the **Trim: wheel down = nose up / nose down** picker under the picture flips it; the trim scale
+is labeled **NOSE DOWN** at the top and **NOSE UP** at the bottom by default, and the labels swap when you flip it.
 
 ## Calibration: making a lever read 0% and 100% at its stops
 
@@ -214,7 +245,8 @@ same code path as a real one). The pretend controller uses the real board's desc
 
 Each connected controller gets a card with:
 
-- **The picture**, in the box's physical order: the trim wheel rolls with its pointer, the black, blue and red
+- **The picture**, in the box's physical order: the trim wheel rolls with its pointer between NOSE DOWN and NOSE UP
+  labels (and reads "N% nose up / down"), the black, blue and red
   handles slide in and out, the flaps paddle moves.
 - **Mapping**: which axis or button is each control, with **Teach**, lists to pick from (axes by place and name,
   e.g. "axis 1 (Ry)"), **Flip**, **raw min / raw max** for calibration, and **Back to the default**.
@@ -257,7 +289,7 @@ levers.reconnect();                                      // next visit: reopens 
 ## API in short
 
 - `new PowerLevers(options)`: finds controllers. Options: `mapping` (start table), `filters` (extra WebHID
-  filters, added to the game controller ones and `LEVER_FILTERS`), `leverStep` (smallest change that sends a `lever`
+  filters, added to the game controller ones and `LEVER_FILTERS`), `trimNoseUpAt` (`'down'` default | `'up'`, see Trim direction), `leverStep` (smallest change that sends a `lever`
   event, default 0.002), `hid`, `gamepads`, `gamepadMatch` (RegExp or function choosing Gamepad API controllers;
   default every one, e.g. `/flightsimstuff/i`).
   - `connect()` shows the chooser (the known board ids or any USB joystick); `connect({ any: true })` lists every
@@ -269,6 +301,8 @@ levers.reconnect();                                      // next visit: reopens 
   - events `lever` `{control, value}`, `updown` `{control, position}`, `control` (both), `input` (every report that
     differs, after the control events), `raw` `{time, reportId, bytes, hex}` (every report that differs), `teach`
     `{control, step, prompt}`, `log`, `disconnect`
+  - `trimNoseUpAt` (this controller's setting; `null` = follow the library), `trimPitch()` (-1 .. +1, + = nose up),
+    event `trim` `{value, pitch, noseUpAt}`
   - `values` (`{ throttle, prop, mixture, trim, flaps }`), `rawLog` (last 200 different reports, each with
     `repeats`), `stats` (`{ reports, changed, since }`)
   - `mapping`, `setMapping(name, entry)`, `setMappings(table)`, `resetMapping()`, `teach(name)`, `cancelTeach()`
@@ -277,11 +311,11 @@ levers.reconnect();                                      // next visit: reopens 
   (`setLever(name, value)` sets a control value through the default mapping, calibration included;
   `leverValue(name)`; `flaps(position)` holds button 2 or 4; `axis`, `press`, `release`, `raw`, `asGamepad`,
   `unplug`, `plugIn`, `counts`).
-- Constants: `LEVER_CONTROLS` (each lever has a `color`), `LEVER_BY_COLOR` (`{ black: 'throttle', blue: 'prop',
+- Constants: `TRIM_NOSE_UP_AT` (`['down', 'up']`), `DEFAULT_TRIM_NOSE_UP_AT`, `LEVER_CONTROLS` (each lever has a `color`), `LEVER_BY_COLOR` (`{ black: 'throttle', blue: 'prop',
   red: 'mixture' }`), `DEFAULT_LEVER_MAPPING`, `OBSERVED_LEVER_RANGES`, `LEVER_FILTERS`, `LEVER_VENDOR_ID`,
   `LEVER_PRODUCT_ID`, `MOCK_LEVER_COLLECTIONS` (the real description).
 - Pure helpers: `inputLayout`, `decodeInputReport`, `encodeInputReport`, `describeDevice`, `layoutSummary`
-  (hid-layout.js); `controlEvents`, `leverValue`, `findMovedAxis` (mapping.js); `gamepadFrame` (gamepad.js).
+  (hid-layout.js); `controlEvents`, `leverValue`, `findMovedAxis` (mapping.js); `trimPitch`, `trimLabels` (levers.js); `gamepadFrame` (gamepad.js).
 
 ### The mapping table
 
@@ -369,6 +403,9 @@ firmware.
 
 ## Changes
 
+- **0.4.0**: trim direction setting `trimNoseUpAt` (`'down'` default = wheel down is nose up, the common
+  light-aircraft wheel; `'up'` flips it), per controller too; `trimPitch()`, a `trim` event, `trimPitch` /
+  `trimLabels` helpers; the demo picture labels the trim scale NOSE DOWN / NOSE UP and has a picker to flip it.
 - **0.3.1**: more from the real board. Lever direction confirmed (pulled out = low, so forward reads 100% with no
   flip); trim direction recorded (slid down = 100%, slid up = raw 0); calibration minimums from the logged stops
   (black 78, blue 83, red 80); byte 0 reads 0x40 at rest, and a test proves the padding bit is never a button; the
