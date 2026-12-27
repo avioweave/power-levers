@@ -1,5 +1,7 @@
 # AvioWeave Power Levers
 
+![AvioWeave Power Levers: From browser to cockpit](docs/social-preview-640.jpg)
+
 AvioWeave Power Levers. Part of the AvioWeave family of browser-based flight simulator peripherals. AvioWeave is a
 collection of open-source libraries that connects physical flight simulator hardware to web browsers, enabling
 cross-platform cockpit integration without manufacturer-specific desktop software.
@@ -18,10 +20,11 @@ Written for the **Flight Sim Stuff "Throttle, Prop & Mixture with Flaps and Trim
 as the "Throttle, Prop, Mixture, T/F Controller"; T/F = trim and flaps). Not made, endorsed or supported by Flight
 Sim Stuff; the name is used only to say which hardware this was written for.
 
-> Status: 0.4.0, early. The USB description, ids and byte layout below were **read from a real board** with the
-> AvioWeave USB tester, and the pretend controller now uses exactly that description. The demo itself has been
-> tested against the pretend controller only. The device is hand built in small batches, so another batch may
-> differ: the library reads whatever layout the device describes, and the mapping table can be taught.
+> Status: 0.4.0, early. **The demo works with a real board** (macOS + Chrome): responsive, and several levers moved
+> at once all register together. The USB description, ids and byte layout below were read from that board with the
+> AvioWeave USB tester, and the pretend controller uses exactly that description. Buttons 1 and 3, the second
+> Slider, and Windows and Linux are not confirmed yet. The device is hand built in small batches, so another batch
+> may differ: the library reads whatever layout the device describes, and the mapping table can be taught.
 
 ## What the controller is
 
@@ -57,7 +60,11 @@ demo's picture follows this order (not to scale).
 ## Seen on a real board
 
 These facts come from one real unit, read with the AvioWeave USB tester (WebHID) while each control was moved by
-hand. Nothing else in this section is a guess.
+hand, and then from the live demo on the same unit. Nothing else in this section is a guess.
+
+- **The demo works with the real board** on macOS + Chrome. In the tester's words: "looks fine. very responsive,
+  and i can pull multiple levers at the same time." Several levers moved at once all register together. Directions
+  and stops are as recorded below.
 
 - **Name and ids:** "FlightSimStuff Controller", USB **vendor 0x04D8, product 0xE7E5**. 0x04D8 is Microchip
   Technology's vendor id, used by many hobby boards built on its chips, so the chooser filter always includes the
@@ -211,11 +218,11 @@ ids **and** any USB joystick, gamepad or multi-axis controller.
 | System | Status |
 | --- | --- |
 | A real board in the AvioWeave USB tester (WebHID) | Description, ids, byte layout and travel read (see "Seen on a real board") |
-| This demo on real hardware | Not yet tried |
+| This demo on real hardware, macOS + Chrome | Works: responsive, several levers at once register together |
 | Windows + Chrome/Edge | Not yet tested |
 | Linux + Chrome | Not yet tested |
 
-### Hands-on test (for the first time in this demo)
+### Hands-on test (for a new unit, or Windows and Linux)
 
 Quit any simulator first (it may hold the device). Write down "yes" or what you saw instead.
 
