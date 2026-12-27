@@ -5,7 +5,7 @@
 // This page never reads anything back from a device (no receiveFeatureReport) and never writes to one: the devices
 // have no lights or outputs, and on macOS Chrome an automatic feature read once stalled an AvioWeave panel until it
 // was unplugged.
-import { describeDevice, layoutSummary, AXIS_NAMES } from '../src/hid-layout.js';
+import { describeDevice, layoutSummary, AXIS_NAMES, HAT_DIRECTIONS } from '../src/hid-layout.js';
 import { describeEntry } from '../src/controller.js';
 
 const $ = (id) => document.getElementById(id);
@@ -74,10 +74,10 @@ export function startDemo(cfg) {
     if (pretend && mock) root.append(cfg.pretendControls(mock));
     root.append(
       el('details', { open: true, className: 'mapping' }, el('summary', { textContent: 'Mapping (which axis or button is which control)' }),
-        el('p', { className: 'hint', textContent: `Nobody has published this ${cfg.name}'s exact layout, so the table starts with a guess. Click Teach and follow the prompt, or pick from the lists. Flip turns a lever around.` }),
+        el('p', { className: 'hint', textContent: cfg.mappingHint || `Nobody has published this ${cfg.name}'s exact layout, so the table starts with a guess. Click Teach and follow the prompt, or pick from the lists. Flip turns a lever around.` }),
         el('table', {}, el('thead', {}, el('tr', {}, ...['Control', 'Reads', '', ''].map((t) => el('th', { textContent: t })))), mapBody),
         prompt,
-        el('p', {}, el('button', { type: 'button', className: 'resetMap', textContent: 'Back to the default guess', onclick: () => { device.resetMapping(); renderMap(); } }))),
+        el('p', {}, el('button', { type: 'button', className: 'resetMap', textContent: cfg.resetLabel || 'Back to the default guess', onclick: () => { device.resetMapping(); renderMap(); } }))),
       el('details', { open: true, className: 'lab' }, el('summary', { textContent: 'Lab: what the device says' }),
         el('p', { className: 'hint', innerHTML: 'Paste the <b>Copy report</b> text back to the developer: it holds the device\'s own description, the mapping and the last raw reports. This page only listens: it never reads back from the device and never sends anything to it.' }),
         el('p', {},
@@ -102,28 +102,46 @@ export function startDemo(cfg) {
       catch { described.textContent = text; status.textContent = 'The browser blocked the clipboard: the report is shown above; select it and copy.'; }
     }
 
-    // mapping table: one row per control, a list per field (axis, button numbers), Flip, Teach
+    // mapping table: one row per control, a list per field (axis, button, hat, direction), Flip, Teach.
+    // Axes are listed by their place in the device's axis order ("axis 2 (Z)"), the way the mapping stores them.
+    const layoutFields = (kind) => [...device.layout.values()].flatMap((r) => r.fields.filter((f) => f.kind === kind));
     function choices(field) {
       if (field === 'axis') {
-        const names = new Set([...Object.keys(device.frame?.axes || {}), ...[...device.layout.values()].flatMap((r) => r.fields.filter((f) => f.kind === 'axis').map((f) => f.name))]);
-        if (!names.size) AXIS_NAMES.forEach((a) => names.add(a));
-        return [...names];
+        const order = device.frame?.axisOrder?.length ? device.frame.axisOrder : device.axisOrder?.length ? device.axisOrder : AXIS_NAMES;
+        return order.map((name, i) => ({ value: i, label: `axis ${i}${name ? ` (${name})` : ' (hat)'}` })).filter((o, i) => order[i]);
       }
+      if (field === 'hat') {
+        const names = new Set([...layoutFields('hat').map((f) => f.name), ...Object.keys(device.frame?.hats || {})]);
+        if (!names.size) names.add('Hat');
+        return [...names].map((n) => ({ value: n, label: n }));
+      }
+      if (field === 'direction') return HAT_DIRECTIONS.map((d) => ({ value: d, label: d }));
       const max = Math.max(16, ...[...device.layout.values()].flatMap((r) => r.fields.filter((f) => f.kind === 'button').map((f) => f.number)));
-      return Array.from({ length: max }, (_, i) => i + 1);
+      return Array.from({ length: max }, (_, i) => ({ value: i + 1, label: `button ${i + 1}` }));
     }
+    const parse = (field, v) => (field === 'button' || (field === 'axis' && /^\d+$/.test(v)) ? Number(v) : v);
     function renderMap() {
       mapBody.textContent = '';
       for (const c of device.controls) {
         const entry = device.mapping[c.name];
         const cell = el('td', { className: 'entry' });
+        if (c.kind === 'updown') {
+          // a switch can be two buttons or two directions of a hat switch
+          const kind = el('select', { title: 'reads', className: 'f-type' },
+            el('option', { value: 'buttons', textContent: 'buttons', selected: entry?.type === 'buttons' }),
+            el('option', { value: 'hat', textContent: 'hat switch', selected: entry?.type === 'hat' }));
+          kind.onchange = () => trySet(c.name, kind.value === 'hat'
+            ? { type: 'hat', hat: choices('hat')[0].value, up: 'up', down: 'down' } : { type: 'buttons', up: 1, down: 2 });
+          cell.append(kind, ' ');
+        }
         if (entry) {
           for (const [k, v] of Object.entries(entry)) {
             if (k === 'type' || k === 'invert') continue;
-            const opts = choices(k === 'axis' ? 'axis' : 'button');
-            if (!opts.includes(v)) opts.push(v);
-            const sel = el('select', { title: k, className: `f-${k}` }, ...opts.map((o) => el('option', { value: o, textContent: k === 'axis' ? o : `button ${o}`, selected: o === v })));
-            sel.onchange = () => { const m = device.mapping[c.name]; m[k] = k === 'axis' ? sel.value : Number(sel.value); trySet(c.name, m); };
+            const field = k === 'axis' ? 'axis' : k === 'hat' ? 'hat' : entry.type === 'hat' ? 'direction' : 'button';
+            const opts = choices(field);
+            if (!opts.some((o) => o.value === v)) opts.push({ value: v, label: field === 'axis' ? `axis ${v}` : field === 'button' ? `button ${v}` : String(v) });
+            const sel = el('select', { title: k, className: `f-${k}` }, ...opts.map((o) => el('option', { value: o.value, textContent: o.label, selected: o.value === v })));
+            sel.onchange = () => { const m = device.mapping[c.name]; m[k] = parse(field, sel.value); trySet(c.name, m); };
             const word = { cw: 'clockwise', ccw: 'counter-clockwise', up: 'up', down: 'down' }[k];
             cell.append(word ? el('label', {}, `${word} `, sel) : sel, ' ');
           }
@@ -159,7 +177,7 @@ export function startDemo(cfg) {
     const showFrame = () => {
       const f = device.frame;
       readout.textContent = f
-        ? `Axes: ${Object.entries(f.axes).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join('  ') || 'none'}   Buttons held: ${[...f.buttons].join(' ') || 'none'}`
+        ? `Axes: ${(f.axisOrder?.length ? f.axisOrder.map((k, i) => (k ? `${i} ${k} ${(f.axes[k] * 100).toFixed(0)}%` : null)).filter(Boolean) : Object.entries(f.axes).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`)).join('  ') || 'none'}   Hat: ${Object.entries(f.hats || {}).map(([k, v]) => (k === 'Hat' ? v : `${k} ${v}`)).join(', ') || 'none'}   Buttons held: ${[...f.buttons].join(' ') || 'none'}`
         : 'Waiting for the first report: move any control.';
       fillValues();
       draw();

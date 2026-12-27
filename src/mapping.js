@@ -2,12 +2,19 @@
 // you can edit. Pure functions, no browser needed.
 //
 // A device file lists its CONTROLS, each with a kind:
-//   'lever'  : an analog axis read as 0..1            mapping entry { type: 'axis', axis: 'X', invert: false }
+//   'lever'  : an analog axis read as 0..1            mapping entry { type: 'axis', axis: 0, invert: false }
 //   'button' : held or not                            mapping entry { type: 'button', button: 5 }
 //   'turn'   : a knob that clicks left and right      mapping entry { type: 'buttons', cw: 1, ccw: 2 }
 //                                                     or            { type: 'axis', axis: 'Dial', invert: false }
 //   'updown' : a switch that springs back to center   mapping entry { type: 'buttons', up: 1, down: 2 }
+//                                                     or            { type: 'hat', hat: 'Hat', up: 'up', down: 'down' }
 // Button numbers start at 1 (the HID button usage; Gamepad API index = number - 1).
+// An axis is named either by its HID name ('X', 'Rz', 'Slider') or by a number: its place in the order the device
+// reports its axes (0 = first). For WebHID that is the order of the axis usages in the descriptor; for the Gamepad
+// API it is the axes[] index. They agree when the device's axes are X, Y, Z, Rx ... with no gaps (see README).
+// A hat entry's up/down are direction names ('up', 'down', 'left', ...); a diagonal counts for both of its halves,
+// so 'up-left' still means up.
+import { HAT_DIRECTIONS } from './hid-layout.js';
 
 /** A deep copy of a mapping table (so a default table is never changed by accident). */
 export const copyMapping = (m) => JSON.parse(JSON.stringify(m || {}));
@@ -16,12 +23,25 @@ export const copyMapping = (m) => JSON.parse(JSON.stringify(m || {}));
 export function checkEntry(kind, entry) {
   const t = entry?.type;
   const num = (n) => Number.isInteger(n) && n > 0;
-  const ok = (kind === 'lever' && t === 'axis' && entry.axis)
+  const axis = (a) => (typeof a === 'string' && a !== '') || (Number.isInteger(a) && a >= 0);
+  const dir = (d) => HAT_DIRECTIONS.includes(d);
+  const ok = (kind === 'lever' && t === 'axis' && axis(entry.axis))
     || (kind === 'button' && t === 'button' && num(entry.button))
-    || (kind === 'turn' && ((t === 'buttons' && num(entry.cw) && num(entry.ccw)) || (t === 'axis' && entry.axis)))
-    || (kind === 'updown' && t === 'buttons' && num(entry.up) && num(entry.down));
+    || (kind === 'turn' && ((t === 'buttons' && num(entry.cw) && num(entry.ccw)) || (t === 'axis' && axis(entry.axis))))
+    || (kind === 'updown' && t === 'buttons' && num(entry.up) && num(entry.down))
+    || (kind === 'updown' && t === 'hat' && typeof entry.hat === 'string' && entry.hat && dir(entry.up) && dir(entry.down) && entry.up !== entry.down);
   if (!ok) throw new Error(`A ${kind} control can't use the mapping ${JSON.stringify(entry)}.`);
   return entry;
+}
+
+/** The axis name a mapping's `axis` points at in a frame: a name as is, a number through frame.axisOrder. */
+export function axisName(frame, axis) {
+  return typeof axis === 'number' ? frame?.axisOrder?.[axis] : axis;
+}
+
+/** Does a hat direction count as `want`? Exact, or a diagonal that contains it ('up-left' counts as 'up'). */
+export function hatIs(direction, want) {
+  return !!direction && direction !== 'center' && (direction === want || direction.split('-').includes(want));
 }
 
 /**
@@ -39,9 +59,10 @@ export function controlEvents(controls, mapping, before, after, { first = false,
     const m = mapping[c.name];
     if (!m) continue;
     if (c.kind === 'lever' && m.type === 'axis') {
-      if (!(m.axis in after.axes)) continue;
-      const v = m.invert ? 1 - after.axes[m.axis] : after.axes[m.axis];
-      const old = before?.axes?.[m.axis] === undefined ? undefined : (m.invert ? 1 - before.axes[m.axis] : before.axes[m.axis]);
+      const a = axisName(after, m.axis);
+      if (a === undefined || a === null || !(a in after.axes)) continue;
+      const v = m.invert ? 1 - after.axes[a] : after.axes[a];
+      const old = before?.axes?.[a] === undefined ? undefined : (m.invert ? 1 - before.axes[a] : before.axes[a]);
       if (first || old === undefined || Math.abs(v - old) >= leverStep) out.push({ kind: 'lever', control: c.name, value: v });
     } else if (c.kind === 'button' && m.type === 'button') {
       if (first ? is(m.button) : was(m.button) !== is(m.button)) out.push({ kind: 'button', control: c.name, pressed: is(m.button) });
@@ -49,10 +70,14 @@ export function controlEvents(controls, mapping, before, after, { first = false,
       if (is(m.cw) && !was(m.cw)) out.push({ kind: 'turn', control: c.name, delta: 1 });
       if (is(m.ccw) && !was(m.ccw)) out.push({ kind: 'turn', control: c.name, delta: -1 });
     } else if (c.kind === 'turn' && m.type === 'axis') {
-      const d = axisSteps(before, after, m.axis);
+      const d = axisSteps(before, after, axisName(after, m.axis));
       if (d) out.push({ kind: 'turn', control: c.name, delta: m.invert ? -d : d });
     } else if (c.kind === 'updown' && m.type === 'buttons') {
       const pos = (f) => (f?.buttons?.has(m.up) ? 'up' : f?.buttons?.has(m.down) ? 'down' : 'center');
+      if (first || pos(before) !== pos(after)) out.push({ kind: 'updown', control: c.name, position: pos(after) });
+    } else if (c.kind === 'updown' && m.type === 'hat') {
+      if (!(m.hat in (after.hats || {}))) continue;
+      const pos = (f) => (hatIs(f?.hats?.[m.hat], m.up) ? 'up' : hatIs(f?.hats?.[m.hat], m.down) ? 'down' : 'center');
       if (first || pos(before) !== pos(after)) out.push({ kind: 'updown', control: c.name, position: pos(after) });
     }
   }
@@ -65,7 +90,7 @@ export function controlEvents(controls, mapping, before, after, { first = false,
  * the Gamepad path only has 0..1, so any change counts as one click in its direction.
  */
 export function axisSteps(before, after, axis) {
-  if (!before || before.axes?.[axis] === undefined || after.axes?.[axis] === undefined) return 0;
+  if (axis === undefined || axis === null || !before || before.axes?.[axis] === undefined || after.axes?.[axis] === undefined) return 0;
   const r0 = before.raw?.[axis], r1 = after.raw?.[axis], range = after.ranges?.[axis];
   if (r0 !== undefined && r1 !== undefined && range) {
     const span = range[1] - range[0] + 1;

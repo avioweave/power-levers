@@ -10,14 +10,14 @@
 //   'lever' {control, value}   'button' {control, pressed}   'turn' {control, delta}   'updown' {control, position}
 //   'control' (any of the above, with .kind)   'input' {frame} (after the control events)   'raw' {time, reportId, bytes, hex}
 //   'teach' {control, step, prompt}   'log' {time, message}   'disconnect'
-import { inputLayout, layoutSummary, decodeInputReport, describeDevice, toHex, hex } from './hid-layout.js';
+import { inputLayout, layoutSummary, decodeInputReport, describeDevice, axisOrderOf, toHex, hex } from './hid-layout.js';
 import { controlEvents, checkEntry, copyMapping, findMovedAxis, newlyPressed } from './mapping.js';
 
 const DEFAULT_PROMPTS = {
   lever: (c) => [`Move ${c.label} all the way, end to end.`],
   button: (c) => [`Press ${c.label}.`],
   turn: (c) => [`Turn ${c.label} one click clockwise.`, `Now turn ${c.label} one click counter-clockwise.`],
-  updown: (c) => [`Push ${c.label} up.`, `Now push ${c.label} down.`],
+  updown: (c) => [`Push ${c.label} up (a button or a hat direction).`, `Now push ${c.label} down.`],
 };
 
 export class Controller extends EventTarget {
@@ -40,7 +40,8 @@ export class Controller extends EventTarget {
     this.library = o.library || 'AvioWeave';
     this.layout = new Map();
     this.frames = new Map();             // reportId -> last decoded frame of that report
-    this.frame = null;                   // all reports merged: { buttons, axes, raw, ranges }
+    this.frame = null;                   // all reports merged: { buttons, axes, hats, raw, ranges, axisOrder }
+    this.axisOrder = [];                 // axis names in descriptor order (index = "axis N" in the mapping)
     this.rawLog = [];                    // newest last: { time, reportId, bytes, hex }
     this.history = [];                   // library log lines, newest last (kept even before listeners attach)
     this.values = {};                    // control name -> last value / pressed / position / turn count
@@ -63,6 +64,7 @@ export class Controller extends EventTarget {
     if (!this.hidDevice) return;
     if (!this.hidDevice.opened) await this.hidDevice.open();
     this.layout = inputLayout(this.hidDevice.collections);
+    this.axisOrder = axisOrderOf(this.layout);
     this.hidDevice.addEventListener('inputreport', this._onReport);
     this.log(`open: ${this.hidDevice.productName || 'device'} ${hex(this.hidDevice.vendorId)}:${hex(this.hidDevice.productId)}; ${layoutSummary(this.layout)}`);
   }
@@ -76,17 +78,18 @@ export class Controller extends EventTarget {
     const frame = decodeInputReport(this.layout, entry.reportId, bytes);
     if (!frame) { this.log(`report id ${entry.reportId} is not in the device's description (${entry.hex})`); return; }
     this.frames.set(entry.reportId, frame);
-    const merged = { buttons: new Set(), axes: {}, raw: {}, ranges: {} };
+    const merged = { buttons: new Set(), axes: {}, hats: {}, raw: {}, ranges: {}, axisOrder: this.axisOrder };
     for (const f of this.frames.values()) {
       for (const b of f.buttons) merged.buttons.add(b);
-      Object.assign(merged.axes, f.axes); Object.assign(merged.raw, f.raw); Object.assign(merged.ranges, f.ranges);
+      Object.assign(merged.axes, f.axes); Object.assign(merged.hats, f.hats); Object.assign(merged.raw, f.raw); Object.assign(merged.ranges, f.ranges);
     }
     this.handleFrame(merged);
   }
 
-  /** Feed one frame ({ buttons: Set, axes: {name: 0..1}, raw, ranges }); the HID and Gamepad paths both end here. */
+  /** Feed one frame ({ buttons: Set, axes: {name: 0..1}, hats, raw, ranges, axisOrder }); both paths end here. */
   handleFrame(frame) {
     if (this.closed) return;
+    if (frame.axisOrder?.length && !this.hidDevice) this.axisOrder = frame.axisOrder;
     const before = this.frame;
     this.frame = frame;
     const events = controlEvents(this.controls, this._mapping, before, frame, { first: !before, leverStep: this.leverStep });
@@ -132,36 +135,48 @@ export class Controller extends EventTarget {
     if (!c) return Promise.reject(new Error(`Unknown control "${name}".`));
     this.cancelTeach();
     const prompts = c.teach || DEFAULT_PROMPTS[c.kind](c);
-    const wait = (step, want, exclude = []) => new Promise((resolve, reject) => {
-      const start = this.frame ? { axes: { ...this.frame.axes }, buttons: new Set(this.frame.buttons) } : { axes: {}, buttons: new Set() };
+    // want: 'axis', 'tiny' (an axis that moves a little), 'button', 'hat' (a hat direction) or 'button-or-hat'
+    const wait = (step, want, exclude = [], onlyHat = null) => new Promise((resolve, reject) => {
+      const start = this.frame ? { axes: { ...this.frame.axes }, buttons: new Set(this.frame.buttons), hats: { ...this.frame.hats } } : { axes: {}, buttons: new Set(), hats: {} };
       const timer = setTimeout(() => { this._teach = null; reject(new Error(`Nothing moved for ${Math.round(timeoutMs / 1000)} s, so teaching ${c.label} stopped.`)); }, timeoutMs);
       this._teach = {
         cancel: () => { clearTimeout(timer); this._teach = null; reject(new Error('Teaching was cancelled.')); },
         check: (frame) => {
           // a knob that counts on an axis moves only a little per click, a lever moves a lot
-          const axis = want !== 'button' ? findMovedAxis(start.axes, frame.axes, want === 'tiny' ? 1e-6 : 0.25) : null;
-          const button = want !== 'axis' ? newlyPressed(start.buttons, frame.buttons).find((n) => !exclude.includes(n)) : undefined;
-          if (!axis && !button) {
-            // a button that was let go starts a fresh baseline, so pressing it again counts
+          const hatWanted = want === 'hat' || want === 'button-or-hat';
+          const axis = want === 'axis' || want === 'tiny' ? findMovedAxis(start.axes, frame.axes, want === 'tiny' ? 1e-6 : 0.25) : null;
+          const button = want === 'button' || want === 'button-or-hat' || want === 'tiny' ? newlyPressed(start.buttons, frame.buttons).find((n) => !exclude.includes(n)) : undefined;
+          const hat = hatWanted ? Object.keys(frame.hats || {}).find((h) => (!onlyHat || h === onlyHat) && frame.hats[h] !== 'center'
+            && frame.hats[h] !== start.hats[h] && !exclude.includes(frame.hats[h])) : undefined;
+          if (!axis && !button && !hat) {
+            // a button that was let go (or a hat back in the middle) starts a fresh baseline, so pushing it again counts
             for (const b of [...start.buttons]) if (!frame.buttons.has(b)) start.buttons.delete(b);
+            for (const [h, d] of Object.entries(frame.hats || {})) if (d === 'center') start.hats[h] = 'center';
             return;
           }
           clearTimeout(timer); this._teach = null;
-          resolve(button ? { button } : { axis, direction: Math.sign(frame.axes[axis] - (start.axes[axis] ?? frame.axes[axis])) });
+          if (hat) resolve({ hat, hatDirection: frame.hats[hat] });       // a hat wins: d-pad buttons may move with it
+          else if (button) resolve({ button });
+          else resolve({ axis, direction: Math.sign(frame.axes[axis] - (start.axes[axis] ?? frame.axes[axis])) });
         },
       };
       this._emit('teach', { control: name, step, prompt: prompts[step] });
     });
+    // a learned axis is stored by its place in the device's axis order when it has one ("axis 2"), else by name
+    const axisRef = (name) => { const i = (this.frame?.axisOrder || this.axisOrder).indexOf(name); return i >= 0 ? i : name; };
     const run = async () => {
       let entry;
-      if (c.kind === 'lever') entry = { type: 'axis', axis: (await wait(0, 'axis')).axis, invert: false };
+      if (c.kind === 'lever') entry = { type: 'axis', axis: axisRef((await wait(0, 'axis')).axis), invert: false };
       else if (c.kind === 'button') entry = { type: 'button', button: (await wait(0, 'button')).button };
       else if (c.kind === 'updown') {
-        const up = (await wait(0, 'button')).button;
-        entry = { type: 'buttons', up, down: (await wait(1, 'button', [up])).button };
+        const first = await wait(0, 'button-or-hat');
+        if (first.hat) {
+          const down = await wait(1, 'hat', [first.hatDirection], first.hat);
+          entry = { type: 'hat', hat: first.hat, up: first.hatDirection, down: down.hatDirection };
+        } else entry = { type: 'buttons', up: first.button, down: (await wait(1, 'button', [first.button])).button };
       } else {
         const first = await wait(0, 'tiny');
-        if (first.axis) entry = { type: 'axis', axis: first.axis, invert: first.direction < 0 };
+        if (first.axis) entry = { type: 'axis', axis: axisRef(first.axis), invert: first.direction < 0 };
         else entry = { type: 'buttons', cw: first.button, ccw: (await wait(1, 'button', [first.button])).button };
       }
       this.setMapping(name, entry);
@@ -183,6 +198,8 @@ export class Controller extends EventTarget {
       '== Ask the device (HID description) ==',
       this.hidDevice ? describeDevice(this.hidDevice) : 'Game controller path: the Gamepad API gives no HID description. Use Connect (WebHID) in Chrome or Edge to get it.',
       this.hidDevice ? `Decoded as: ${layoutSummary(this.layout)}` : '',
+      `Axis order ("axis N" in the mapping): ${(this.frame?.axisOrder || this.axisOrder).map((n, i) => (n ? `${i} ${n}` : `${i} (hat)`)).join(', ') || 'none seen yet'}`,
+      this.frame?.hats && Object.keys(this.frame.hats).length ? `Hats now: ${Object.entries(this.frame.hats).map(([h, d]) => `${h} ${d}${this.frame.raw?.[h] !== undefined ? ` (raw ${this.frame.raw[h]})` : ''}`).join(', ')}` : 'Hats: none seen',
       '',
       '== Mapping ==',
       ...this.controls.map((c) => `${c.name} (${c.kind}): ${describeEntry(this._mapping[c.name])}`),
@@ -210,11 +227,12 @@ export class Controller extends EventTarget {
   async forget() { await this.close(); await this.hidDevice?.forget?.(); }
 }
 
-/** A mapping entry in plain words: "axis X", "axis Z (flipped)", "button 3", "buttons 1 (cw) / 2 (ccw)". */
+/** A mapping entry in plain words: "axis 2 (flipped)", "axis X", "button 3", "Hat up (up) / Hat down (down)". */
 export function describeEntry(m) {
   if (!m) return 'not mapped';
   if (m.type === 'axis') return `axis ${m.axis}${m.invert ? ' (flipped)' : ''}`;
   if (m.type === 'button') return `button ${m.button}`;
+  if (m.type === 'hat') return `${m.hat} ${m.up} (up) / ${m.hat} ${m.down} (down)`;
   if (m.cw !== undefined) return `buttons ${m.cw} (clockwise) / ${m.ccw} (counter-clockwise)`;
   return `buttons ${m.up} (up) / ${m.down} (down)`;
 }

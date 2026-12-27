@@ -5,8 +5,9 @@
 //   devices.reconnect();     // on page load: reopens devices the site may already use, no clicks
 //   devices.useGamepad();    // fallback without WebHID: the Gamepad API
 //
-// The chooser lists any USB game controller (Generic Desktop joystick, gamepad or multi-axis controller), not
-// fixed vendor ids: hobby-built devices often use a board maker's generic USB ids, which may differ between batches.
+// The chooser lists any USB game controller (Generic Desktop joystick, gamepad or multi-axis controller), plus any
+// extra filters a device file adds (for example a board maker's vendor id): hobby-built devices often use a board
+// maker's generic USB ids, which may differ between batches, so the usage filters stay in every chooser.
 // connect({ any: true }) lists every HID device the browser allows, for a device that describes itself some other way.
 //
 // Events: 'connect' { device }, 'disconnect' { device }, 'error' { message }.
@@ -117,13 +118,13 @@ export class Controllers extends EventTarget {
           const d = new Controller({ ...this.options, number, id: `${this.name} ${number} (game controller)` });
           d.gamepadIndex = index; d.gamepadId = gp.id;
           d.log(`game controller: "${gp.id}", ${gp.axes.length} axes, ${gp.buttons.length} buttons, mapping "${gp.mapping}"`);
-          entry = { device: d, key: '' };
+          entry = { device: d, key: '', hatAxes: new Set() };
           this._pads.set(index, entry);
           this._add(d);
         }
         if (entry.device.closed) return;
         const key = frameKey(gp);
-        if (key !== entry.key) { entry.key = key; entry.device.handleFrame(gamepadFrame(gp)); }
+        if (key !== entry.key) { entry.key = key; entry.device.handleFrame(gamepadFrame(gp, entry.hatAxes)); }
       });
     };
     this._padTimer = setInterval(poll, intervalMs);

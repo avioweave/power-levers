@@ -3,11 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { inputLayout, decodeInputReport, encodeInputReport, describeDevice, layoutSummary } from '../src/hid-layout.js';
-import { controlEvents, axisSteps, checkEntry } from '../src/mapping.js';
+import { inputLayout, decodeInputReport, encodeInputReport, describeDevice, layoutSummary, hatDirection, hatValue, axisOrderOf, HAT_DIRECTIONS } from '../src/hid-layout.js';
+import { controlEvents, axisSteps, checkEntry, hatIs } from '../src/mapping.js';
 import { Controllers, GAME_CONTROLLER_FILTERS } from '../src/controllers.js';
 import { createMockDevices } from '../src/mock.js';
-import { gamepadFrame } from '../src/gamepad.js';
+import { gamepadFrame, hatAxisDirection, hatAxisValue, dpadDirection } from '../src/gamepad.js';
 
 const u = (p, id) => ((p << 16) | id) >>> 0;
 // a typical hobby joystick descriptor: id 3, four 10-bit axes in 16-bit fields, 6 buttons + 2 padding bits, a
@@ -109,15 +109,15 @@ test('Teach learns a lever, a button, a two-step knob and an axis knob', async (
   const prompts = [];
   d.addEventListener('teach', (e) => prompts.push(e.detail.prompt));
   let p = d.teach('throttle'); m.axis('Z', 0.9);
-  assert.deepEqual(await p, { type: 'axis', axis: 'Z', invert: false });
+  assert.deepEqual(await p, { type: 'axis', axis: 2, invert: false });       // stored by place in the axis order
   p = d.teach('push'); m.press(6); m.release(6);
   assert.deepEqual(await p, { type: 'button', button: 6 });
   p = d.teach('knob'); m.click(4); await tick(); m.click(4); m.click(3);
   assert.deepEqual(await p, { type: 'buttons', cw: 4, ccw: 3 });
   assert.match(prompts.join('|'), /one click clockwise.*counter-clockwise/);
   p = d.teach('knob'); m.axis('Slider', 0.1);
-  assert.deepEqual(await p, { type: 'axis', axis: 'Slider', invert: false });
-  assert.equal(d.mapping.knob.axis, 'Slider');
+  assert.deepEqual(await p, { type: 'axis', axis: 3, invert: false });
+  assert.equal(d.mapping.knob.axis, 3);
   await assert.rejects(d.teach('push', { timeoutMs: 20 }), /Nothing moved/);
 });
 
@@ -187,4 +187,127 @@ test('Gamepad API fallback: same mapping, 1-based buttons, axes by HID order', a
   assert.ok(seen.some((e) => e.control === 'push' && e.pressed));
   assert.match(lib.devices[0].diagnostics(), /Gamepad API gives no HID description/);
   lib.stopGamepad();
+});
+
+// ---- hat switches (Generic Desktop 0x39)
+const HAT_COLLECTIONS = (hatItem) => [{
+  usagePage: 1, usage: 4, children: [],
+  inputReports: [{ reportId: 0, items: [
+    { usages: [u(1, 0x30), u(1, 0x31)], reportSize: 8, reportCount: 2, logicalMinimum: 0, logicalMaximum: 255 },
+    { usages: [u(1, 0x39)], reportSize: 4, reportCount: 1, ...hatItem },
+    { isConstant: true, reportSize: 4, reportCount: 1 },
+    { isRange: true, usageMinimum: u(9, 1), usageMaximum: u(9, 4), usages: [], reportSize: 1, reportCount: 4, logicalMinimum: 0, logicalMaximum: 1 },
+    { isConstant: true, reportSize: 1, reportCount: 4 },
+  ] }],
+}];
+const STD_HAT = { logicalMinimum: 0, logicalMaximum: 7, physicalMinimum: 0, physicalMaximum: 315, hasNull: true };
+const hatByte = (layout, v) => { const b = new Uint8Array(4); b[2] = v & 0x0f; return decodeInputReport(layout, 0, b); };
+
+test('hat 0-7 with a null state: each of the 8 directions, and centered for 8 and 15', () => {
+  const layout = inputLayout(HAT_COLLECTIONS(STD_HAT));
+  const hat = layout.get(0).fields.find((f) => f.kind === 'hat');
+  assert.deepEqual({ name: hat.name, offset: hat.offset, size: hat.size }, { name: 'Hat', offset: 16, size: 4 });
+  assert.match(layoutSummary(layout), /2 axes \(X Y\), 1 hat, 4 buttons, 4 bytes/);
+  const seen = [];
+  for (let v = 0; v <= 7; v++) seen.push(hatByte(layout, v).hats.Hat);
+  assert.deepEqual(seen, ['up', 'up-right', 'right', 'down-right', 'down', 'down-left', 'left', 'up-left']);
+  assert.equal(hatByte(layout, 8).hats.Hat, 'center');
+  assert.equal(hatByte(layout, 15).hats.Hat, 'center');
+  assert.equal(hatByte(layout, 15).raw.Hat, 15);
+  // the hat does not leak into axes or buttons
+  assert.deepEqual(Object.keys(hatByte(layout, 0).axes), ['X', 'Y']);
+  assert.equal(hatByte(layout, 0).buttons.size, 0);
+  // encode is the inverse; centered encodes as a value outside 0..7
+  for (const dir of [...HAT_DIRECTIONS, 'center']) {
+    const bytes = encodeInputReport(layout, 0, { hats: { Hat: dir } });
+    assert.equal(decodeInputReport(layout, 0, bytes).hats.Hat, dir, dir);
+  }
+  assert.equal(hatValue(hat, 'center'), 8);
+});
+
+test('hat variants: counted from 1 (0 = centered), degrees as logical values, a four-way hat, no physical range', () => {
+  const from1 = inputLayout(HAT_COLLECTIONS({ logicalMinimum: 1, logicalMaximum: 8, physicalMinimum: 0, physicalMaximum: 315 })).get(0).fields.find((f) => f.kind === 'hat');
+  assert.equal(hatDirection(from1, 0), 'center');
+  assert.equal(hatDirection(from1, 1), 'up');
+  assert.equal(hatDirection(from1, 5), 'down');
+  assert.equal(hatDirection(from1, 8), 'up-left');
+  assert.equal(hatValue(from1, 'center'), 9);
+  const degrees = { min: 0, max: 315, physMin: 0, physMax: 315, size: 9 };          // the value is the angle itself
+  assert.equal(hatDirection(degrees, 0), 'up');
+  assert.equal(hatDirection(degrees, 180), 'down');
+  assert.equal(hatDirection(degrees, 270), 'left');
+  assert.equal(hatDirection(degrees, 511), 'center');
+  const fourWay = { min: 0, max: 3, physMin: 0, physMax: 270, size: 4 };
+  assert.deepEqual([0, 1, 2, 3, 4].map((v) => hatDirection(fourWay, v)), ['up', 'right', 'down', 'left', 'center']);
+  const noPhys = { min: 0, max: 7, physMin: 0, physMax: 0, size: 4 };             // spread evenly: 360 / 8 steps
+  assert.deepEqual([0, 2, 4, 6, 7, 9].map((v) => hatDirection(noPhys, v)), ['up', 'right', 'down', 'left', 'up-left', 'center']);
+  assert.ok(hatIs('up-left', 'up') && hatIs('up-left', 'left') && !hatIs('up-left', 'down') && !hatIs('center', 'up'));
+});
+
+test('describeDevice shows a hat item with its physical range and null state; axis order follows the descriptor', () => {
+  const text = describeDevice({ productName: 'Hat', vendorId: 0x1dd2, productId: 0x1001, collections: HAT_COLLECTIONS(STD_HAT) });
+  assert.match(text, /bits 16-19: 1x4 bits, data, usages 0x00010039, logical 0\.\.7, physical 0\.\.315, null state/);
+  assert.deepEqual(axisOrderOf(inputLayout(COLLECTIONS)), ['X', 'Y', 'Z', 'Slider', 'Slider2']);
+});
+
+test('flaps on a hat: up/down/center events, diagonals count, Teach picks hat directions or buttons', async () => {
+  const bus = createMockDevices(1, { collections: HAT_COLLECTIONS(STD_HAT) });
+  const controls = [{ name: 'flaps', kind: 'updown', label: 'flaps' }, { name: 'lever', kind: 'lever', label: 'lever' }];
+  const lib = new Controllers({ hid: bus.hid, gamepads: null, controls, mapping: { flaps: { type: 'hat', hat: 'Hat', up: 'up', down: 'down' }, lever: { type: 'axis', axis: 1 } } });
+  const d = await lib.connect(); await tick();
+  const m = bus.devices[0];
+  const seen = [];
+  d.addEventListener('updown', (e) => seen.push(e.detail.position));
+  m.hat('up'); m.hat('center'); m.hat('down-left'); m.hat('center'); m.hat('left');
+  assert.deepEqual(seen, ['up', 'center', 'down', 'center']);           // left alone is neither: no event
+  assert.equal(d.values.flaps, 'center');
+  assert.throws(() => d.setMapping('flaps', { type: 'hat', hat: 'Hat', up: 'up', down: 'up' }), /can't use/);
+  assert.throws(() => d.setMapping('flaps', { type: 'hat', hat: 'Hat', up: 'north', down: 'down' }), /can't use/);
+  // Teach: a hat
+  m.hat('center');
+  let p = d.teach('flaps'); m.hat('left'); await tick(); m.hat('center'); m.hat('right');
+  assert.deepEqual(await p, { type: 'hat', hat: 'Hat', up: 'left', down: 'right' });
+  // Teach: two buttons instead
+  m.hat('center');
+  p = d.teach('flaps'); m.press(3); m.release(3); await tick(); m.press(4);
+  assert.deepEqual(await p, { type: 'buttons', up: 3, down: 4 });
+  m.release(4);
+  // a lever taught on this device is stored by axis place, and the hat never counts as an axis
+  p = d.teach('lever'); m.hat('up'); m.axis('X', 0.9);
+  assert.deepEqual(await p, { type: 'axis', axis: 0, invert: false });
+  assert.match(d.diagnostics(), /Axis order \("axis N" in the mapping\): 0 X, 1 Y/);
+  assert.match(d.diagnostics(), /Hats now: Hat up \(raw 0\)/);
+});
+
+test('Gamepad API hats: as axes[9] (-1 .. 1, 9/7 centered) or as d-pad buttons 12-15', async () => {
+  const levels = [-1, -0.714, -0.429, -0.143, 0.143, 0.429, 0.714, 1];
+  assert.deepEqual(levels.map(hatAxisDirection), HAT_DIRECTIONS);
+  assert.equal(hatAxisDirection(9 / 7), 'center');
+  assert.equal(hatAxisDirection(1.28571), 'center');
+  assert.equal(hatAxisDirection(0), 'center');                          // between two levels: not a direction
+  for (const dir of HAT_DIRECTIONS) assert.equal(hatAxisDirection(hatAxisValue(dir)), dir);
+  assert.deepEqual([dpadDirection(1, 0, 0, 0), dpadDirection(0, 1, 1, 0), dpadDirection(0, 0, 0, 1), dpadDirection(0, 0, 0, 0)], ['up', 'down-left', 'right', 'center']);
+  // a centered hat at another index is found by its out-of-range value and remembered
+  const hatAxes = new Set();
+  const f1 = gamepadFrame({ buttons: [], axes: [0, 0.5, 9 / 7], mapping: '' }, hatAxes);
+  assert.deepEqual(f1.hats, { Hat: 'center' });
+  assert.deepEqual(f1.axisOrder, ['X', 'Y', null]);
+  assert.ok(!('Z' in f1.axes));
+  assert.deepEqual(gamepadFrame({ buttons: [], axes: [0, 0.5, -1], mapping: '' }, hatAxes).hats, { Hat: 'up' });
+  // the mock in both styles, through the library
+  for (const style of ['axis', 'dpad']) {
+    const bus = createMockDevices(1, { collections: HAT_COLLECTIONS(STD_HAT), revealed: true, gamepadHat: style });
+    const lib = new Controllers({ hid: null, gamepads: bus.gamepads, controls: [{ name: 'flaps', kind: 'updown', label: 'flaps' }], mapping: { flaps: { type: 'hat', hat: 'Hat', up: 'up', down: 'down' } } });
+    lib.useGamepad({ intervalMs: 2 });
+    await tick(10);
+    const gp = bus.devices[0].asGamepad();
+    if (style === 'axis') { assert.equal(gp.axes.length, 10); assert.ok(Math.abs(gp.axes[9] - 9 / 7) < 1e-9); }
+    else { assert.equal(gp.mapping, 'standard'); assert.equal(gp.buttons.length, 16); }
+    bus.devices[0].hidDevice.opened = true;
+    bus.devices[0].hat('down'); await tick(10);
+    assert.equal(lib.devices[0].values.flaps, 'down', style);
+    bus.devices[0].hat('center'); await tick(10);
+    assert.equal(lib.devices[0].values.flaps, 'center', style);
+    lib.stopGamepad();
+  }
 });

@@ -11,7 +11,8 @@
 //
 // The mock also counts feature-report calls (featureCalls). The library must never make any; the tests check it.
 import { inputLayout, encodeInputReport } from './hid-layout.js';
-import { GAMEPAD_AXES } from './gamepad.js';
+import { GAMEPAD_AXES, GAMEPAD_HAT_AXIS, DPAD_BUTTONS, hatAxisValue } from './gamepad.js';
+import { hatIs } from './mapping.js';
 
 const event = (type, props) => Object.assign(new Event(type), props);
 
@@ -21,6 +22,8 @@ function makeMock(opts, index) {
   const fields = layout.get(reportId)?.fields || [];
   const pressed = new Set();
   const axes = Object.fromEntries(fields.filter((f) => f.kind === 'axis').map((f) => [f.name, opts.startAxes?.[f.name] ?? 0]));
+  const axisOrder = fields.filter((f) => f.kind === 'axis').map((f) => f.name);
+  const hats = Object.fromEntries(fields.filter((f) => f.kind === 'hat').map((f) => [f.name, 'center']));
   let revealed = false;                                // the Gamepad API hides a controller until first input
   const counts = { featureCalls: 0, outputCalls: 0, opens: 0 };
 
@@ -35,7 +38,7 @@ function makeMock(opts, index) {
     sendFeatureReport: refuse('featureCalls'),
     sendReport: refuse('outputCalls'),
   });
-  const bytes = () => encodeInputReport(layout, reportId, { buttons: pressed, axes });
+  const bytes = () => encodeInputReport(layout, reportId, { buttons: pressed, axes, hats });
   function send() {
     revealed = true;
     if (!hidDevice.opened) return;
@@ -49,6 +52,8 @@ function makeMock(opts, index) {
     get bytes() { return bytes(); },
     get pressed() { return new Set(pressed); },
     get axes() { return { ...axes }; },
+    get hats() { return { ...hats }; },
+    axisOrder,
     press(n) { pressed.add(n); send(); },
     release(n) { pressed.delete(n); send(); },
     hold(n, on) { if (on) pressed.add(n); else pressed.delete(n); send(); },
@@ -59,17 +64,36 @@ function makeMock(opts, index) {
       if (!(name in axes)) throw new Error(`mock: no axis ${name} in this descriptor`);
       axes[name] = Math.min(1, Math.max(0, value)); send();
     },
+    /** move the axis at place i of the descriptor's axis order (0 = first) to 0..1 */
+    axisAt(i, value) {
+      if (!axisOrder[i]) throw new Error(`mock: no axis ${i} in this descriptor (it has ${axisOrder.length})`);
+      this.axis(axisOrder[i], value);
+    },
+    /** push a hat switch ('up', 'down-left' ... or 'center'); name defaults to the first hat */
+    hat(direction, name = Object.keys(hats)[0]) {
+      if (!(name in hats)) throw new Error(`mock: no hat ${name} in this descriptor`);
+      hats[name] = direction || 'center'; send();
+    },
     /** send any raw input report bytes */
     raw(u8, id = reportId) { if (hidDevice.opened) hidDevice.dispatchEvent(event('inputreport', { device: hidDevice, reportId: id, data: new DataView(new Uint8Array(u8).buffer) })); },
-    /** this device as the Gamepad API would show it, or null before the first input */
+    /**
+     * This device as the Gamepad API would show it, or null before the first input. A hat shows up the way
+     * opts.gamepadHat says: 'axis' (default; Chromium on macOS/Windows: axes[9], 9/7 when centered) or 'dpad'
+     * ("standard" mapping, d-pad buttons 12-15).
+     */
     asGamepad() {
       if (!revealed && !opts.revealed) return null;
       const nButtons = Math.max(0, ...fields.filter((f) => f.kind === 'button').map((f) => f.number));
+      const hat = Object.values(hats)[0];
+      const dpad = hat !== undefined && opts.gamepadHat === 'dpad';
+      const buttons = Array.from({ length: dpad ? Math.max(16, nButtons) : nButtons }, (_, i) => ({ pressed: pressed.has(i + 1), value: pressed.has(i + 1) ? 1 : 0 }));
+      if (dpad) for (const [dir, i] of Object.entries(DPAD_BUTTONS)) buttons[i] = { pressed: hatIs(hat, dir), value: hatIs(hat, dir) ? 1 : 0 };
+      const ax = GAMEPAD_AXES.filter((a) => a in axes).map((a) => axes[a] * 2 - 1);
+      if (hat !== undefined && !dpad) { while (ax.length < GAMEPAD_HAT_AXIS) ax.push(0); ax.push(hatAxisValue(hat)); }
       return {
         id: `${hidDevice.productName} (Vendor: ${hidDevice.vendorId.toString(16).padStart(4, '0')} Product: ${hidDevice.productId.toString(16).padStart(4, '0')})`,
-        index, connected: true, mapping: '',
-        buttons: Array.from({ length: nButtons }, (_, i) => ({ pressed: pressed.has(i + 1), value: pressed.has(i + 1) ? 1 : 0 })),
-        axes: GAMEPAD_AXES.filter((a) => a in axes).map((a) => axes[a] * 2 - 1),
+        index, connected: true, mapping: dpad ? 'standard' : '',
+        buttons, axes: ax,
       };
     },
   };
@@ -77,7 +101,8 @@ function makeMock(opts, index) {
 
 /**
  * n pretend devices behind one pretend navigator.hid (and a pretend navigator.getGamepads()).
- * opts: { collections (required), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed }
+ * opts: { collections (required), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed,
+ *         gamepadHat ('axis' | 'dpad') }
  */
 export function createMockDevices(n = 1, opts = {}) {
   const mocks = Array.from({ length: n }, (_, i) => makeMock(opts, i));
@@ -91,6 +116,7 @@ export function createMockDevices(n = 1, opts = {}) {
   }
   const listed = (filters) => !filters.length || filters.some((f) => {
     if (f.vendorId !== undefined && f.vendorId !== mocks[0].hidDevice.vendorId) return false;
+    if (f.productId !== undefined && f.productId !== mocks[0].hidDevice.productId) return false;
     if (f.usagePage !== undefined) return (opts.collections || []).some((c) => c.usagePage === f.usagePage && (f.usage === undefined || c.usage === f.usage));
     return true;
   });
