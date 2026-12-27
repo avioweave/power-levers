@@ -10,6 +10,8 @@
 //   bus.devices[0].press(1); bus.devices[0].axis('X', 0.8);
 //
 // The mock also counts feature-report calls (featureCalls). The library must never make any; the tests check it.
+// opts.chatterMs > 0 makes it also repeat its current report every chatterMs while open, like a board that reports
+// all the time even when nothing moves (the timer is unref'd in Node and stops on close or unplug).
 import { inputLayout, encodeInputReport } from './hid-layout.js';
 import { GAMEPAD_AXES, GAMEPAD_HAT_AXIS, DPAD_BUTTONS, hatAxisValue } from './gamepad.js';
 import { hatIs } from './mapping.js';
@@ -25,15 +27,22 @@ function makeMock(opts, index) {
   const axisOrder = fields.filter((f) => f.kind === 'axis').map((f) => f.name);
   const hats = Object.fromEntries(fields.filter((f) => f.kind === 'hat').map((f) => [f.name, 'center']));
   let revealed = false;                                // the Gamepad API hides a controller until first input
-  const counts = { featureCalls: 0, outputCalls: 0, opens: 0 };
+  const counts = { featureCalls: 0, outputCalls: 0, opens: 0, sent: 0 };
+  let chatter = null;
 
   const hidDevice = new EventTarget();
   const refuse = (what) => async () => { counts[what]++; throw new DOMException('mock: this device has no such report.', 'NotAllowedError'); };
   Object.assign(hidDevice, {
     vendorId: opts.vendorId ?? 0x2341, productId: opts.productId ?? 0x8036, productName: opts.productName || 'Game controller (mock)', opened: false,
     collections: opts.collections,
-    async open() { counts.opens++; if (opts.failOpen) throw new DOMException('Failed to open the device.', 'NotAllowedError'); this.opened = true; if (!opts.quietOnOpen) setTimeout(send, 0); },
-    async close() { this.opened = false; },
+    async open() {
+      counts.opens++;
+      if (opts.failOpen) throw new DOMException('Failed to open the device.', 'NotAllowedError');
+      this.opened = true;
+      if (!opts.quietOnOpen) setTimeout(send, 0);
+      if (opts.chatterMs > 0 && !chatter) { chatter = setInterval(() => { if (hidDevice.opened) { counts.sent++; send(); } }, opts.chatterMs); chatter.unref?.(); }
+    },
+    async close() { this.opened = false; clearInterval(chatter); chatter = null; },
     receiveFeatureReport: refuse('featureCalls'),
     sendFeatureReport: refuse('featureCalls'),
     sendReport: refuse('outputCalls'),
@@ -88,7 +97,16 @@ function makeMock(opts, index) {
       const dpad = hat !== undefined && opts.gamepadHat === 'dpad';
       const buttons = Array.from({ length: dpad ? Math.max(16, nButtons) : nButtons }, (_, i) => ({ pressed: pressed.has(i + 1), value: pressed.has(i + 1) ? 1 : 0 }));
       if (dpad) for (const [dir, i] of Object.entries(DPAD_BUTTONS)) buttons[i] = { pressed: hatIs(hat, dir), value: hatIs(hat, dir) ? 1 : 0 };
-      const ax = GAMEPAD_AXES.filter((a) => a in axes).map((a) => axes[a] * 2 - 1);
+      // Chromium on macOS and Windows: each axis at its usage's place (Rx = axes[3] ...), any extra axis (a second
+      // Slider) in the first free place. opts.gamepadAxes = 'packed': the axes in descriptor order with no gaps.
+      const ax = [];
+      if (opts.gamepadAxes === 'packed') axisOrder.forEach((n) => ax.push(axes[n] * 2 - 1));
+      else {
+        const extra = [];
+        for (const n of axisOrder) { const i = GAMEPAD_AXES.indexOf(n); if (i >= 0) ax[i] = axes[n] * 2 - 1; else extra.push(n); }
+        for (const n of extra) { let i = 0; while (ax[i] !== undefined) i++; ax[i] = axes[n] * 2 - 1; }
+        for (let i = 0; i < ax.length; i++) if (ax[i] === undefined) ax[i] = 0;
+      }
       if (hat !== undefined && !dpad) { while (ax.length < GAMEPAD_HAT_AXIS) ax.push(0); ax.push(hatAxisValue(hat)); }
       return {
         id: `${hidDevice.productName} (Vendor: ${hidDevice.vendorId.toString(16).padStart(4, '0')} Product: ${hidDevice.productId.toString(16).padStart(4, '0')})`,
@@ -102,7 +120,7 @@ function makeMock(opts, index) {
 /**
  * n pretend devices behind one pretend navigator.hid (and a pretend navigator.getGamepads()).
  * opts: { collections (required), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed,
- *         gamepadHat ('axis' | 'dpad') }
+ *         gamepadHat ('axis' | 'dpad'), gamepadAxes ('usage' default | 'packed'), chatterMs }
  */
 export function createMockDevices(n = 1, opts = {}) {
   const mocks = Array.from({ length: n }, (_, i) => makeMock(opts, i));
@@ -111,7 +129,7 @@ export function createMockDevices(n = 1, opts = {}) {
   const requests = [];                                 // every requestDevice() call's options (tests read the filters)
   for (const m of mocks) {
     m.hidDevice.forget = async () => { await m.hidDevice.close(); granted.delete(m); };
-    m.unplug = () => { m.hidDevice.opened = false; m.gone = true; hid.dispatchEvent(event('disconnect', { device: m.hidDevice })); };
+    m.unplug = () => { m.hidDevice.close(); m.hidDevice.opened = false; m.gone = true; hid.dispatchEvent(event('disconnect', { device: m.hidDevice })); };
     m.plugIn = () => { m.gone = false; if (granted.has(m)) hid.dispatchEvent(event('connect', { device: m.hidDevice })); };
   }
   const listed = (filters) => !filters.length || filters.some((f) => {

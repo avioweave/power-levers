@@ -1,7 +1,9 @@
 // Browser test for the demo page (headless Chromium via Playwright).
 //   python3 -m http.server 18742   then   node test/browser-demo.mjs http://127.0.0.1:18742/ [out-dir]
 // Uses the pretend controller (on-screen sliders -> mock HID reports -> descriptor decoding -> mapping -> picture),
-// the lab, Teach, ?mock=1 (pretend controller behind Connect) and the Gamepad API fallback.
+// the lab, Teach, calibration boxes, ?mock=1 (pretend controller behind Connect), chattiness (the pretend controller
+// repeats its report every few ms like the real board: at most one draw per animation frame, log lines only for
+// changes) and the Gamepad API fallback.
 // Prints a pass/fail count and exits non-zero on any failure.
 // require() honors NODE_PATH (ESM imports don't), so a shared Playwright install works: NODE_PATH=... node ...
 import { createRequire } from 'node:module';
@@ -47,7 +49,7 @@ check('mixture and trim follow the sliders', Math.abs(v.mixture - 0.4) < 0.01 &&
 const flapsBtn = await (await page.$('.p-flaps-down')).boundingBox();
 await page.mouse.move(flapsBtn.x + 10, flapsBtn.y + 10); await page.mouse.down(); await wait();
 check('flaps down while held', (await values()).flaps === 'down');
-check('readout shows the hat pushed down', /Hat: down/.test(await page.textContent('.card .readout')));
+check('readout shows button 4 held (flaps down)', /Buttons held: 4/.test(await page.textContent('.card .readout')));
 const paddle = await pixel(680, 105 + 18);
 check('picture: flaps paddle drawn down', paddle[0] > 220 && paddle[1] > 220, `${paddle}`);
 await page.mouse.up(); await wait();
@@ -57,40 +59,49 @@ check('mapping table shows live values', /75%/.test(await page.textContent('.row
 // ---- 2. the lab
 await page.click('.card .describe');
 const described = await page.textContent('.card .described');
-check('Ask the device: vendor/product (BU0836-like mock)', /BU0836X Interface \(mock\) {2}vendor 0x1dd2 product 0x1001/.test(described), described.split('\n')[0]);
-check('Ask the device: items', /collection: usage page 0x0001, usage 0x0004/.test(described) && /bits 0-63: 4x16 bits, data, usages 0x00010030 0x00010031 0x00010032 0x00010033, logical 0\.\.4095/.test(described));
-check('Ask the device: hat switch item', /bits 64-67: 1x4 bits, data, usages 0x00010039, logical 0\.\.7, physical 0\.\.315, null state/.test(described) && /4 axes \(X Y Z Rx\), 1 hat, 32 buttons, 13 bytes/.test(described));
-await page.waitForFunction(() => document.querySelector('.card .raw').textContent.includes('id 1'));
-{ const raw = await page.textContent('.card .raw'); check('raw log shows 13-byte reports', /id 1 {2}([0-9a-f]{2} ){12}[0-9a-f]{2}$/m.test(raw), raw.split('\n').at(-1)); }
+check('Ask the device: the real board ids', /FlightSimStuff Controller \(mock\) {2}vendor 0x04d8 product 0xe7e5/.test(described), described.split('\n')[0]);
+check('Ask the device: buttons, padding, axes', /collection: usage page 0x0001, usage 0x0004/.test(described) && /bits 0-3: 4x1 bits, data, usages 0x00090001-0x00090004, logical 0\.\.1/.test(described)
+  && /bits 4-7: 4x1 bits, PADDING \(constant\)/.test(described) && /bits 8-87: 5x16 bits, data, usages 0x00010033 0x00010034 0x00010035 0x00010036 0x00010036, logical 0\.\.1023/.test(described));
+check('Ask the device: decoded summary', /report 0: 5 axes \(Rx Ry Rz Slider Slider2\), 4 buttons, 11 bytes/.test(described));
+await page.waitForFunction(() => document.querySelector('.card .raw').textContent.includes('id 0'));
+await wait(300);
+{ const raw = await page.textContent('.card .raw'); check('raw log shows 11-byte reports, repeats counted', /id 0 {2}([0-9a-f]{2} ){10}[0-9a-f]{2} {2}x\d+$/m.test(raw), raw.split('\n').at(-1)); }
 await page.click('.card .copy'); await wait();
 const copied = await page.evaluate(() => window.demo.lastCopy);
 const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
-check('Copy report: descriptor, mapping, raw reports', /== Ask the device/.test(copied) && /throttle \(lever\): axis 2 \(flipped\)/.test(copied) && /trim \(lever\): axis 3 \(flipped\)/.test(copied) && /flaps \(updown\): Hat up \(up\) \/ Hat down \(down\)/.test(copied) && /Axis order \("axis N" in the mapping\): 0 X, 1 Y, 2 Z, 3 Rx/.test(copied) && /== Raw reports/.test(copied));
+check('Copy report: descriptor, mapping, raw reports', /== Ask the device/.test(copied) && /throttle \(lever\): axis Ry \(raw 82\.\.1023\)/.test(copied) && /prop \(lever\): axis Rx \(raw 82\.\.992\)/.test(copied)
+  && /trim \(lever\): axis Slider \(raw 0\.\.1023\)/.test(copied) && /flaps \(updown\): buttons 2 \(up\) \/ 4 \(down\)/.test(copied)
+  && /Axis order \("axis N" in the mapping\): 0 Rx, 1 Ry, 2 Rz, 3 Slider, 4 Slider2/.test(copied) && /Reports: \d+ received/.test(copied) && /== Raw reports/.test(copied), copied.split('\n').filter((l) => /lever|updown|Axis order/.test(l)).join(' | '));
 check('Copy report reached the clipboard', clip === copied);
 
-// ---- 3. Teach: the propeller is really on Rx (the trim slider moves Rx)
+// ---- 3. Teach: pretend the propeller is on the first Slider (the trim slider moves it)
 await page.click('.row-prop .teach'); await wait();
-check('Teach prompt', /Move the propeller/.test(await page.textContent('.card .prompt')));
+check('Teach prompt names the handle by color', /Move the blue handle \(propeller\)/.test(await page.textContent('.card .prompt')));
 await setRange('.card .p-trim', 50); await wait();
-check('Teach learned axis 3 (Rx)', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.axis)) === 3);
+check('Teach learned axis 3 (Slider), kept the calibration', JSON.stringify(await page.evaluate(() => window.demo.pretend.device.mapping.prop)) === JSON.stringify({ type: 'axis', axis: 3, invert: false, min: 82, max: 992 }));
 await page.check('.row-prop .flip'); await wait();
 check('Flip box flips the lever', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.invert)) === true);
 await page.click('.resetMap'); await wait();
-check('Back to the default', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.axis)) === 1);
-check('mapping table lists axes by place', /axis 2 \(Z\)/.test(await page.$eval('.row-throttle .f-axis', (s) => s.selectedOptions[0].textContent)) && await page.isChecked('.row-throttle .flip') && await page.isChecked('.row-trim .flip') && !(await page.isChecked('.row-prop .flip')));
-check('flaps row reads the hat switch', (await page.$eval('.row-flaps .f-type', (s) => s.value)) === 'hat' && (await page.$eval('.row-flaps .f-up', (s) => s.value)) === 'up');
-// switch flaps to buttons and back through the table
-await page.selectOption('.row-flaps .f-type', 'buttons'); await wait();
-check('flaps switched to buttons in the table', (await page.evaluate(() => window.demo.pretend.device.mapping.flaps.type)) === 'buttons');
+check('Back to the default', (await page.evaluate(() => window.demo.pretend.device.mapping.prop.axis)) === 'Rx');
+check('mapping table shows named axes with their place', /axis 1 \(Ry\)/.test(await page.$eval('.row-throttle .f-axis', (s) => s.selectedOptions[0].textContent))
+  && /axis 0 \(Rx\)/.test(await page.$eval('.row-prop .f-axis', (s) => s.selectedOptions[0].textContent)) && !(await page.isChecked('.row-throttle .flip')) && !(await page.isChecked('.row-trim .flip')));
+check('calibration boxes show the observed travel', (await page.inputValue('.row-prop .f-min')) === '82' && (await page.inputValue('.row-prop .f-max')) === '992' && (await page.inputValue('.row-throttle .f-max')) === '1023');
+await page.fill('.row-mixture .f-max', '900'); await page.dispatchEvent('.row-mixture .f-max', 'change'); await wait();
+check('raw max box changes the calibration', (await page.evaluate(() => window.demo.pretend.device.mapping.mixture.max)) === 900);
+await page.click('.resetMap'); await wait();
+check('flaps row reads buttons 2 (up) and 4 (down)', (await page.$eval('.row-flaps .f-type', (s) => s.value)) === 'buttons' && (await page.$eval('.row-flaps .f-up', (s) => s.value)) === '2' && (await page.$eval('.row-flaps .f-down', (s) => s.value)) === '4');
+// switch flaps to a hat and back through the table
 await page.selectOption('.row-flaps .f-type', 'hat'); await wait();
-// Teach flaps on the hat, reversed on purpose (so it can't pass by the default): hold Flaps down, let go, hold up
+check('flaps switched to a hat in the table', (await page.evaluate(() => window.demo.pretend.device.mapping.flaps.type)) === 'hat');
+await page.selectOption('.row-flaps .f-type', 'buttons'); await wait();
+// Teach flaps on the buttons, reversed on purpose (so it can't pass by the default): hold Flaps down, let go, hold up
 await page.click('.row-flaps .teach'); await wait();
 for (const pos of ['down', 'up']) {
   await page.$eval(`.p-flaps-${pos}`, (e) => e.scrollIntoView({ block: 'center' }));
   const b = await (await page.$(`.p-flaps-${pos}`)).boundingBox();
   await page.mouse.move(b.x + 10, b.y + 10); await page.mouse.down(); await wait(); await page.mouse.up(); await wait();
 }
-check('Teach learned flaps on the hat', JSON.stringify(await page.evaluate(() => window.demo.pretend.device.mapping.flaps)) === JSON.stringify({ type: 'hat', hat: 'Hat', up: 'down', down: 'up' }));
+check('Teach learned flaps on the buttons', JSON.stringify(await page.evaluate(() => window.demo.pretend.device.mapping.flaps)) === JSON.stringify({ type: 'buttons', up: 4, down: 2 }));
 await page.click('.resetMap'); await wait();
 await page.screenshot({ path: `${out}/power-levers-demo.png`, fullPage: true });
 
@@ -105,8 +116,32 @@ await wait();
 check('mock controller moves the throttle', Math.abs((await page.evaluate(() => [...window.demo.cards.keys()][0].values.throttle)) - 0.5) < 0.01);
 check('log line per lever move', /levers 1: throttle 50%/.test(await page.textContent('#log')));
 const filters = await page.evaluate(() => window.demo.bus.requests[0].filters);
-check('chooser filter: any game controller plus BU0836 vendor ids', filters.length === 5 && filters.slice(0, 3).every((f) => f.usagePage === 1 && f.vendorId === undefined)
-  && filters[3].vendorId === 0x1dd2 && filters[4].vendorId === 0x16c0 && filters[4].productId === 0x05b5, JSON.stringify(filters));
+check('chooser filter: any game controller plus the board ids 04d8:e7e5', filters.length === 4 && filters.slice(0, 3).every((f) => f.usagePage === 1 && f.vendorId === undefined)
+  && filters[0].usage === 4 && filters[3].vendorId === 0x04d8 && filters[3].productId === 0xe7e5, JSON.stringify(filters));
+// chattiness: idle chatter changes nothing on screen; a lever moved every millisecond draws at most once a frame
+{
+  const idle = await page.evaluate(async () => {
+    const d = [...window.demo.cards.keys()][0];
+    const s0 = { ...window.demo.stats }, r0 = d.stats.reports, log0 = document.querySelectorAll('#log li').length;
+    await new Promise((r) => setTimeout(r, 600));
+    return { draws: window.demo.stats.draws - s0.draws, logs: document.querySelectorAll('#log li').length - log0, reports: d.stats.reports - r0 };
+  });
+  check('idle chatter: reports keep coming, no draws, no log lines', idle.reports >= 50 && idle.draws === 0 && idle.logs === 0, JSON.stringify(idle));
+  const busy = await page.evaluate(async () => {
+    const d = [...window.demo.cards.keys()][0], m = window.demo.bus.devices[0];
+    const s0 = { ...window.demo.stats }, c0 = d.stats.changed;
+    let frames = 0, run = true, i = 0;
+    const count = () => { frames++; if (run) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    const timer = setInterval(() => { for (let k = 0; k < 4; k++) m.setLever('mixture', (i++ % 100) / 100); }, 1);
+    await new Promise((r) => setTimeout(r, 1000));
+    clearInterval(timer); run = false;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return { frames, changed: d.stats.changed - c0, draws: window.demo.stats.draws - s0.draws, logLines: window.demo.stats.logLines - s0.logLines };
+  });
+  check('busy lever: at most one draw and one log batch per animation frame', busy.changed > busy.frames * 2 && busy.draws <= busy.frames + 2 && busy.logLines <= busy.frames + 2 && busy.draws > 0, JSON.stringify(busy));
+  check('rate line shows reports a second', /Reports: \d+ a second/.test(await page.textContent('.card .rate')));
+}
 check('no feature reads or writes', await page.evaluate(() => window.demo.bus.devices.every((m) => m.counts.featureCalls === 0 && m.counts.outputCalls === 0)));
 
 // ---- 5. Gamepad API fallback
@@ -121,10 +156,10 @@ await page.waitForTimeout(200);
 check('game controller path reads the mixture', Math.abs((await page.evaluate(() => [...window.demo.cards.keys()][0].values.mixture)) - 0.3) < 0.01);
 await page.evaluate(() => window.demo.bus.devices[0].setLever('throttle', 0.9));
 await page.waitForTimeout(200);
-check('game controller path: throttle flipped', Math.abs((await page.evaluate(() => [...window.demo.cards.keys()][0].values.throttle)) - 0.9) < 0.01);
+check('game controller path: throttle (Ry at axes[4])', Math.abs((await page.evaluate(() => [...window.demo.cards.keys()][0].values.throttle)) - 0.9) < 0.01);
 await page.evaluate(() => window.demo.bus.devices[0].flaps('up'));
 await page.waitForTimeout(200);
-check('game controller path: flaps from the hat axis (axes[9])', (await page.evaluate(() => [...window.demo.cards.keys()][0].values.flaps)) === 'up');
+check('game controller path: flaps up from button 2', (await page.evaluate(() => [...window.demo.cards.keys()][0].values.flaps)) === 'up');
 
 // ---- 6. phone width
 await page.setViewportSize({ width: 390, height: 800 });

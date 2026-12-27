@@ -6,7 +6,7 @@ import { drawPicture, viewState, PICTURE_W, PICTURE_H } from './picture.js';
 function pretendControls(mock) {
   const box = document.createElement('div');
   box.className = 'pretendControls';
-  for (const [name, label] of [['throttle', 'Throttle'], ['prop', 'Prop'], ['mixture', 'Mixture'], ['trim', 'Trim']]) {
+  for (const [name, label] of [['trim', 'Trim wheel'], ['throttle', 'Black (throttle)'], ['prop', 'Blue (prop)'], ['mixture', 'Red (mixture)']]) {
     const range = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 1000, className: `p-${name}` });
     range.value = String(Math.round(mock.leverValue(name) * 1000));         // the control's value, after any flip
     range.oninput = () => mock.setLever(name, Number(range.value) / 1000);
@@ -14,10 +14,10 @@ function pretendControls(mock) {
     l.append(label, range);
     box.append(l);
   }
-  for (const pos of ['up', 'down']) {
-    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `Flaps ${pos} (hold; hat ${pos})`, className: `p-flaps-${pos}` });
+  for (const [pos, n] of [['up', 2], ['down', 4]]) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `Flaps ${pos} (hold; button ${n})`, className: `p-flaps-${pos}` });
     b.onpointerdown = () => mock.flaps(pos);
-    b.onpointerup = b.onpointerleave = () => { if (Object.values(mock.hats).some((d) => d !== 'center')) mock.flaps('center'); };
+    b.onpointerup = b.onpointerleave = () => { if (mock.pressed.size) mock.flaps('center'); };
     box.append(b);
   }
   return box;
@@ -26,6 +26,7 @@ function pretendControls(mock) {
 startDemo({
   name: 'power lever controller', Library: PowerLevers, createMock: createMockLevers, pictureSize: [PICTURE_W, PICTURE_H],
   drawPicture, viewState, pretendControls,
-  mappingHint: 'The table starts with what the owner of a test unit reported from his device (axis 0 mixture, 1 prop, 2 throttle flipped, 3 trim flipped, flaps on the hat: not yet confirmed here; flaps uncertain). Click Teach and follow the prompt, or pick from the lists. Flip turns a lever around.',
+  mappingHint: 'The table starts with what a real board reported: black handle Ry, blue handle Rx, red handle Rz, trim wheel on the first Slider, flaps up on button 2 and down on button 4, and each lever\'s raw travel (about 8% to 97-100%). The names throttle, propeller and mixture come from the usual light-aircraft color code (black, blue, red), which matches this board\'s left-to-right order. Which way each lever counts up is not confirmed yet: tick Flip if a lever reads backwards, or click Teach and follow the prompt.',
   resetLabel: 'Back to the default',
+  pretendNote: 'the real board\'s description and ids, repeating its report every few ms',
 });

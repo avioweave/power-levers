@@ -21,6 +21,7 @@ canvas.picture { display: block; width: 100%; max-width: 720px; max-height: 45vh
 .pretendControls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 6px 0; }
 .pretendControls label { display: inline-flex; gap: 6px; align-items: center; }
 select { font: inherit; background: #21262d; color: #e6edf3; border: 1px solid #3a4048; border-radius: 4px; }
+input[type=number] { font: inherit; background: #21262d; color: #e6edf3; border: 1px solid #3a4048; border-radius: 4px; }
 summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
 .log { font-family: ui-monospace, monospace; font-size: 13px; color: #c9d1d9; padding-left: 18px; }
 a { color: #79c0ff; }

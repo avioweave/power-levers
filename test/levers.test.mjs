@@ -1,98 +1,191 @@
-// Power lever tests: the controller's controls and default mapping against the pretend controller.
+// Power lever tests: the real board's description, the default mapping, calibration and chattiness, against the
+// pretend controller (which uses the real board's description and ids).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { PowerLevers, createMockLevers, LEVER_CONTROLS, VERSION, DEFAULT_LEVER_MAPPING, BU0836_FILTERS, GAME_CONTROLLER_FILTERS, FLAPS_AS_BUTTONS } from '../src/index.js';
+import {
+  PowerLevers, createMockLevers, LEVER_CONTROLS, VERSION, DEFAULT_LEVER_MAPPING, LEVER_FILTERS, LEVER_VENDOR_ID, LEVER_PRODUCT_ID,
+  OBSERVED_LEVER_RANGES, LEVER_BY_COLOR, GAME_CONTROLLER_FILTERS, MOCK_LEVER_COLLECTIONS, inputLayout, layoutSummary, describeDevice, decodeInputReport,
+  controlEvents, leverValue, gamepadFrame,
+} from '../src/index.js';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
-const setup = async () => {
-  const bus = createMockLevers(1);
+const setup = async (opts = { chatterMs: 0 }) => {
+  const bus = createMockLevers(1, opts);
   const levers = new PowerLevers({ hid: bus.hid, gamepads: bus.gamepads });
   const d = await levers.connect();
   await tick();
   return { bus, levers, d, m: bus.devices[0] };
 };
+const near = (a, b, eps = 0.002) => Math.abs(a - b) < eps;
 
 test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
+  assert.equal(VERSION, '0.3.0');
   assert.equal(pkg.name, '@lewismoten/avioweave-power-levers');
 });
 
-test('first report gives every lever its starting position', async () => {
-  const { d } = await setup();
-  assert.equal(d.values.throttle, 0);
-  assert.equal(d.values.prop, 1);
-  assert.ok(Math.abs(d.values.trim - 0.5) < 0.002);
-  assert.equal(d.values.flaps, 'center');
-  assert.deepEqual(LEVER_CONTROLS.map((c) => c.name), ['throttle', 'prop', 'mixture', 'trim', 'flaps']);
-  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.2\.0/);
-  assert.equal(d.id, 'levers 1');
+test('the real board description: report id 0, 11 bytes, buttons 1-4, Rx Ry Rz Slider Slider at 0..1023', async () => {
+  const layout = inputLayout(MOCK_LEVER_COLLECTIONS);
+  assert.deepEqual([...layout.keys()], [0]);
+  assert.equal(layout.get(0).bits, 88);
+  assert.equal(layoutSummary(layout), 'report 0: 5 axes (Rx Ry Rz Slider Slider2), 4 buttons, 11 bytes');
+  const axes = layout.get(0).fields.filter((f) => f.kind === 'axis');
+  assert.deepEqual(axes.map((f) => [f.name, f.offset / 8, f.size, f.max]), [['Rx', 1, 16, 1023], ['Ry', 3, 16, 1023], ['Rz', 5, 16, 1023], ['Slider', 7, 16, 1023], ['Slider2', 9, 16, 1023]]);
+  const { m } = await setup();
+  const text = describeDevice(m.hidDevice);
+  assert.match(text, /^FlightSimStuff Controller \(mock\) {2}vendor 0x04d8 product 0xe7e5/);
+  assert.match(text, /in \(device -> computer\): report id 0, 11 bytes/);
+  assert.match(text, /bits 0-3: 4x1 bits, data, usages 0x00090001-0x00090004, logical 0\.\.1/);
+  assert.match(text, /bits 4-7: 4x1 bits, PADDING \(constant\)/);
+  assert.match(text, /bits 8-87: 5x16 bits, data, usages 0x00010033 0x00010034 0x00010035 0x00010036 0x00010036, logical 0\.\.1023/);
+  // bytes as the board sends them: byte 0 buttons, then little-endian 16-bit Rx, Ry, Rz, Slider, Slider
+  const f = decodeInputReport(layout, 0, Uint8Array.from([0x0a, 0x52, 0x00, 0xff, 0x03, 0xe0, 0x03, 0x00, 0x02, 0x00, 0x00]));
+  assert.deepEqual([...f.buttons].sort(), [2, 4]);
+  assert.deepEqual(f.raw, { Rx: 82, Ry: 1023, Rz: 992, Slider: 512, Slider2: 0 });
 });
 
-test('levers, trim and flaps through the default mapping', async () => {
+test('first report gives every control its starting position; levers at the observed stops read 0 and 1', async () => {
+  const { d, m } = await setup();
+  assert.equal(d.values.throttle, 0);
+  assert.equal(d.values.prop, 1);
+  assert.equal(d.values.mixture, 1);
+  assert.ok(near(d.values.trim, 0.5));
+  assert.equal(d.values.flaps, 'center');
+  assert.deepEqual(LEVER_CONTROLS.map((c) => c.name), ['throttle', 'prop', 'mixture', 'trim', 'flaps']);
+  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.3\.0/);
+  assert.equal(d.id, 'levers 1');
+  assert.deepEqual([...m.bytes.slice(1, 7)], [0xe0, 0x03, 0x52, 0x00, 0xe0, 0x03]);   // Rx 992, Ry 82, Rz 992
+});
+
+test('default mapping: blue Rx = prop, black Ry = throttle, red Rz = mixture, Slider = trim, flaps buttons 2 up / 4 down', () => {
+  assert.deepEqual(DEFAULT_LEVER_MAPPING, {
+    throttle: { type: 'axis', axis: 'Ry', invert: false, min: 82, max: 1023 },
+    prop: { type: 'axis', axis: 'Rx', invert: false, min: 82, max: 992 },
+    mixture: { type: 'axis', axis: 'Rz', invert: false, min: 82, max: 992 },
+    trim: { type: 'axis', axis: 'Slider', invert: false, min: 0, max: 1023 },
+    flaps: { type: 'buttons', up: 2, down: 4 },
+  });
+  assert.deepEqual(OBSERVED_LEVER_RANGES.prop, { min: 82, max: 992 });
+  // levers are named by handle color first; throttle / propeller / mixture are the default names
+  assert.deepEqual(LEVER_BY_COLOR, { black: 'throttle', blue: 'prop', red: 'mixture' });
+  assert.deepEqual(LEVER_CONTROLS.filter((c) => c.color).map((c) => [c.color, c.label]), [
+    ['black', 'the black handle (throttle)'], ['blue', 'the blue handle (propeller)'], ['red', 'the red handle (mixture)']]);
+});
+
+test('calibration: raw at or past a stop clamps to 0 or 1, the middle scales between the stops', async () => {
+  const { d, m } = await setup();
+  const raw = (name, r) => m.axis(name, r / 1023);
+  raw('Rx', 82); assert.equal(d.values.prop, 0);
+  raw('Rx', 40); assert.equal(d.values.prop, 0);            // below the stop
+  raw('Rx', 537); assert.ok(near(d.values.prop, 0.5));        // (82 + 992) / 2
+  raw('Rx', 992); assert.equal(d.values.prop, 1);
+  raw('Ry', 1023); assert.equal(d.values.throttle, 1);
+  raw('Rz', 1000); assert.equal(d.values.mixture, 1);         // past the stop
+  d.setMapping('prop', { type: 'axis', axis: 'Rx', invert: true, min: 100, max: 900 });
+  raw('Rx', 900); assert.equal(d.values.prop, 0);             // flipped after calibration
+  raw('Rx', 300); assert.equal(d.values.prop, 0.75);
+  assert.throws(() => d.setMapping('prop', { type: 'axis', axis: 'Rx', min: 900, max: 100 }), /can't use the mapping/);
+  assert.match(d.diagnostics(), /prop \(lever\): axis Rx \(raw 100\.\.900\) \(flipped\)/);
+  // the Gamepad path has no raw values: calibration works back from 0..1 with the logical range 0..1023
+  const frame = { axes: { Rx: 537 / 1023 }, buttons: new Set(), axisOrder: ['Rx'] };
+  assert.ok(near(leverValue(frame, DEFAULT_LEVER_MAPPING.prop), 0.5));
+});
+
+test('levers, trim and flaps buttons through the default mapping', async () => {
   const { d, m } = await setup();
   const seen = [];
   d.addEventListener('lever', (e) => seen.push([e.detail.control, Math.round(e.detail.value * 100)]));
   const flaps = [];
   d.addEventListener('updown', (e) => flaps.push(e.detail.position));
   m.setLever('throttle', 0.8); m.setLever('mixture', 0.25); m.setLever('trim', 0.6);
-  m.flaps('down'); m.flaps('center'); m.flaps('up');
+  m.flaps('down'); m.flaps('center'); m.flaps('up'); m.flaps('center');
   assert.deepEqual(seen, [['throttle', 80], ['mixture', 25], ['trim', 60]]);
-  assert.deepEqual(flaps, ['down', 'center', 'up']);
+  assert.deepEqual(flaps, ['down', 'center', 'up', 'center']);
+  m.press(4); assert.equal(d.values.flaps, 'down'); m.release(4);
+  m.press(1); m.press(3); m.release(1); m.release(3);         // buttons 1 and 3: unknown, mapped to nothing
+  assert.equal(d.values.flaps, 'center');
 });
 
-test('small jitter below leverStep sends no event; Flip and Teach work on levers', async () => {
+test('chatty board: a report every few ms with nothing moving sends no events and logs one raw line', async () => {
+  const { d, m } = await setup({ chatterMs: 1 });
+  await tick(20);
+  const counts = { lever: 0, updown: 0, input: 0, raw: 0 };
+  for (const k of Object.keys(counts)) d.addEventListener(k, () => counts[k]++);
+  const before = d.stats.reports, logLen = d.rawLog.length;
+  await tick(120);
+  assert.ok(d.stats.reports - before >= 20, `only ${d.stats.reports - before} reports arrived`);
+  assert.deepEqual(counts, { lever: 0, updown: 0, input: 0, raw: 0 });
+  assert.equal(d.rawLog.length, logLen);
+  assert.ok(d.rawLog.at(-1).repeats >= 20);
+  assert.match(d.diagnostics(), /then the same \d+ more times/);
+  assert.match(d.diagnostics(), /Reports: \d+ received, \d+ different/);
+  m.setLever('throttle', 0.5);                                 // one real change: exactly one event among the chatter
+  await tick(30);
+  assert.equal(counts.lever, 1);
+  assert.equal(counts.raw, 1);
+  await d.close();
+  const sent = m.counts.sent; await tick(20);
+  assert.equal(m.counts.sent, sent, 'the mock stops chattering when closed');
+});
+
+test('noise and drift: one-count flicker sends nothing, a slow drift still gets through, the ends always do', async () => {
   const { d, m } = await setup();
-  let n = 0;
-  d.addEventListener('lever', () => n++);
-  m.setLever('throttle', 0.001);                       // 1/1023 is below the 0.002 step
-  assert.equal(n, 0);
-  const p = d.teach('prop'); m.axis('Rx', 0.95);
-  assert.deepEqual(await p, { type: 'axis', axis: 3, invert: false });
-  d.setMapping('prop', { type: 'axis', axis: 'Rx', invert: true });            // a name works too
-  m.axis('Rx', 0.1);
-  assert.ok(Math.abs(d.values.prop - 0.9) < 0.002);
+  const seen = [];
+  d.addEventListener('lever', (e) => { if (e.detail.control === 'prop') seen.push(e.detail.value); });
+  for (let i = 0; i < 50; i++) m.axis('Rx', (500 + (i % 2)) / 1023);        // flicker 500/501: 1/910 < leverStep
+  assert.ok(seen.length <= 1, `flicker sent ${seen.length} events`);
+  seen.length = 0;
+  for (let r = 501; r <= 520; r++) m.axis('Rx', r / 1023);                   // drift one count per report
+  assert.ok(seen.length >= 5 && seen.length <= 10, `drift sent ${seen.length} events`);
+  for (const [a, b] of seen.slice(1).map((v, i) => [seen[i], v])) assert.ok(b - a >= 0.002);
+  m.axis('Rx', 991 / 1023); m.axis('Rx', 992 / 1023);                       // the last count to the stop
+  assert.equal(seen.at(-1), 1);
+  // the pure function, frame to frame: same frame twice = no event
+  const f = { axes: { Rx: 0.5 }, raw: { Rx: 511 }, ranges: { Rx: [0, 1023] }, buttons: new Set(), axisOrder: ['Rx'] };
+  assert.deepEqual(controlEvents(LEVER_CONTROLS, DEFAULT_LEVER_MAPPING, f, f), []);
 });
 
-test('owner-reported default: axis 0 mixture, 1 prop, 2 throttle (flipped), 3 trim (flipped), flaps on Hat up/down', () => {
-  assert.deepEqual(DEFAULT_LEVER_MAPPING, {
-    throttle: { type: 'axis', axis: 2, invert: true },
-    prop: { type: 'axis', axis: 1, invert: false },
-    mixture: { type: 'axis', axis: 0, invert: false },
-    trim: { type: 'axis', axis: 3, invert: true },
-    flaps: { type: 'hat', hat: 'Hat', up: 'up', down: 'down' },
-  });
-});
-
-test('flipped axes: raw Z and Rx read backwards, X and Y read straight', async () => {
+test('Teach learns a lever by axis number and keeps its calibration; Flip works', async () => {
   const { d, m } = await setup();
-  m.axis('Z', 0.8);                                    // axis 2 = throttle, flipped
-  assert.ok(Math.abs(d.values.throttle - 0.2) < 0.001);
-  m.axis('Rx', 0.1);                                   // axis 3 = trim, flipped
-  assert.ok(Math.abs(d.values.trim - 0.9) < 0.001);
-  m.axis('X', 0.3);                                    // axis 0 = mixture
-  assert.ok(Math.abs(d.values.mixture - 0.3) < 0.001);
-  m.axis('Y', 0.6);                                    // axis 1 = prop
-  assert.ok(Math.abs(d.values.prop - 0.6) < 0.001);
-  m.axis('Z', 0); assert.equal(d.values.throttle, 1);  // raw ends map to the opposite control ends
-  m.axis('Z', 1); assert.equal(d.values.throttle, 0);
-  assert.equal(m.leverValue('throttle'), 0);
-  assert.deepEqual([...m.bytes.slice(4, 6)], [0xff, 0x0f]);   // Z at 4095 (12-bit), least significant byte first
+  const p = d.teach('trim'); await tick(); m.axis('Rz', 0.2);
+  assert.deepEqual(await p, { type: 'axis', axis: 2, invert: false, min: 0, max: 1023 });
+  const q = d.teach('prop'); await tick(); m.axis('Ry', 0.9);
+  assert.deepEqual(await q, { type: 'axis', axis: 1, invert: false, min: 82, max: 992 });
+  d.resetMapping();
+  assert.equal(d.mapping.prop.axis, 'Rx');
 });
 
-test('flaps through the hat; switching flaps to two buttons; chooser lists game controllers and BU0836 boards', async () => {
+test('chooser lists the known board ids plus any joystick; no feature reads or writes', async () => {
   const { bus, d, m } = await setup();
-  const flaps = [];
-  d.addEventListener('updown', (e) => flaps.push(e.detail.position));
-  m.hat('up'); m.hat('center'); m.hat('down'); m.hat('center');
-  assert.deepEqual(flaps, ['up', 'center', 'down', 'center']);
-  d.setMapping('flaps', FLAPS_AS_BUTTONS);
-  m.press(1); m.release(1);
-  assert.deepEqual(flaps.slice(4), ['up', 'center']);
   const filters = bus.requests[0].filters;
   assert.deepEqual(filters.slice(0, 3), GAME_CONTROLLER_FILTERS);
-  assert.deepEqual(filters.slice(3), BU0836_FILTERS);
-  assert.deepEqual(BU0836_FILTERS, [{ vendorId: 0x1dd2 }, { vendorId: 0x16c0, productId: 0x05b5 }]);
-  assert.match(d.diagnostics(), /vendor 0x1dd2 product 0x1001/);
+  assert.deepEqual(filters[0], { usagePage: 1, usage: 4 });
+  assert.deepEqual(filters.slice(3), LEVER_FILTERS);
+  assert.deepEqual(LEVER_FILTERS, [{ vendorId: 0x04d8, productId: 0xe7e5 }]);
+  assert.deepEqual([LEVER_VENDOR_ID, LEVER_PRODUCT_ID], [0x04d8, 0xe7e5]);
+  assert.match(d.diagnostics(), /vendor 0x04d8 product 0xe7e5/);
+  assert.deepEqual([m.counts.featureCalls, m.counts.outputCalls], [0, 0]);
+  for (const f of ['../src/levers.js', '../src/index.js', '../README.md', '../demo/main.js', '../index.html']) {
+    assert.doesNotMatch(readFileSync(new URL(f, import.meta.url), 'utf8'), /BU0836|Bodnar|0x1dd2/i, f);
+  }
+});
+
+test('Gamepad API fallback: Chromium places Rx Ry Rz Slider at axes[3..6]; the named mapping reads them', async () => {
+  const bus = createMockLevers(1, { chatterMs: 0, revealed: true });
+  const gp = bus.devices[0].asGamepad();
+  assert.equal(gp.axes.length, 7);
+  assert.deepEqual(gamepadFrame(gp).axisOrder, ['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Slider']);
+  const levers = new PowerLevers({ hid: null, gamepads: bus.gamepads });
+  levers.useGamepad({ intervalMs: 2 });
+  await tick(10);
+  const d = levers.devices[0];
+  bus.devices[0].hidDevice.opened = true;
+  bus.devices[0].setLever('mixture', 0.3); bus.devices[0].setLever('throttle', 0.6); bus.devices[0].flaps('down');
+  await tick(20);
+  assert.ok(near(d.values.mixture, 0.3, 0.005));
+  assert.ok(near(d.values.throttle, 0.6, 0.005));
+  assert.equal(d.values.flaps, 'down');
+  levers.stopGamepad();
 });

@@ -9,6 +9,11 @@
 // Events (each Event has .detail):
 //   'lever' {control, value}   'button' {control, pressed}   'turn' {control, delta}   'updown' {control, position}
 //   'control' (any of the above, with .kind)   'input' {frame} (after the control events)   'raw' {time, reportId, bytes, hex}
+//
+// Chatty devices. Some boards send a report every millisecond even when nothing moves. A report whose bytes match the
+// previous report with the same id is only counted (stats.reports, and `repeats` on the last raw log entry): no
+// decoding, no 'raw', 'input' or control events. Lever events need a real change after calibration (see mapping.js).
+// 'input' still fires for every report that differs, so a page should draw at most once per animation frame.
 //   'teach' {control, step, prompt}   'log' {time, message}   'disconnect'
 import { inputLayout, layoutSummary, decodeInputReport, describeDevice, axisOrderOf, toHex, hex } from './hid-layout.js';
 import { controlEvents, checkEntry, copyMapping, findMovedAxis, newlyPressed } from './mapping.js';
@@ -45,6 +50,8 @@ export class Controller extends EventTarget {
     this.rawLog = [];                    // newest last: { time, reportId, bytes, hex }
     this.history = [];                   // library log lines, newest last (kept even before listeners attach)
     this.values = {};                    // control name -> last value / pressed / position / turn count
+    this.stats = { reports: 0, changed: 0, since: Date.now() };   // every report received / those that differed
+    this._lastBytes = new Map();         // reportId -> bytes of the last report with that id
     this.closed = false;
     this.userData = {};
     this._teach = null;
@@ -70,8 +77,20 @@ export class Controller extends EventTarget {
   }
 
   _report(e) {
-    const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset || 0, e.data.byteLength).slice();
-    const entry = { time: Date.now(), reportId: e.reportId || 0, bytes, hex: toHex(bytes) };
+    const view = new Uint8Array(e.data.buffer, e.data.byteOffset || 0, e.data.byteLength);
+    const reportId = e.reportId || 0;
+    this.stats.reports++;
+    const prev = this._lastBytes.get(reportId);
+    if (prev && prev.length === view.length && prev.every((b, i) => b === view[i])) {
+      let lastEntry = null;
+      for (let i = this.rawLog.length - 1; i >= 0 && !lastEntry; i--) if (this.rawLog[i].reportId === reportId) lastEntry = this.rawLog[i];
+      if (lastEntry) { lastEntry.repeats = (lastEntry.repeats || 0) + 1; lastEntry.lastTime = Date.now(); }
+      return;                                                     // same bytes as last time: nothing changed
+    }
+    const bytes = view.slice();
+    this._lastBytes.set(reportId, bytes);
+    this.stats.changed++;
+    const entry = { time: Date.now(), reportId, bytes, hex: toHex(bytes), repeats: 0 };
     this.rawLog.push(entry);
     if (this.rawLog.length > this.rawLogSize) this.rawLog.shift();
     this._emit('raw', entry);
@@ -92,7 +111,7 @@ export class Controller extends EventTarget {
     if (frame.axisOrder?.length && !this.hidDevice) this.axisOrder = frame.axisOrder;
     const before = this.frame;
     this.frame = frame;
-    const events = controlEvents(this.controls, this._mapping, before, frame, { first: !before, leverStep: this.leverStep });
+    const events = controlEvents(this.controls, this._mapping, before, frame, { first: !before, leverStep: this.leverStep, last: this.values });
     for (const ev of events) {         // update every value first, so listeners of any event see the whole new state
       if (ev.kind === 'turn') this.values[ev.control] = (this.values[ev.control] || 0) + ev.delta;
       else this.values[ev.control] = ev.value ?? ev.pressed ?? ev.position;
@@ -166,7 +185,11 @@ export class Controller extends EventTarget {
     const axisRef = (name) => { const i = (this.frame?.axisOrder || this.axisOrder).indexOf(name); return i >= 0 ? i : name; };
     const run = async () => {
       let entry;
-      if (c.kind === 'lever') entry = { type: 'axis', axis: axisRef((await wait(0, 'axis')).axis), invert: false };
+      if (c.kind === 'lever') {
+        const old = this._mapping[name] || {};                      // keep the lever's calibration, if it has one
+        entry = { type: 'axis', axis: axisRef((await wait(0, 'axis')).axis), invert: false };
+        for (const k of ['min', 'max', 'logical']) if (old[k] !== undefined) entry[k] = old[k];
+      }
       else if (c.kind === 'button') entry = { type: 'button', button: (await wait(0, 'button')).button };
       else if (c.kind === 'updown') {
         const first = await wait(0, 'button-or-hat');
@@ -198,6 +221,7 @@ export class Controller extends EventTarget {
       '== Ask the device (HID description) ==',
       this.hidDevice ? describeDevice(this.hidDevice) : 'Game controller path: the Gamepad API gives no HID description. Use Connect (WebHID) in Chrome or Edge to get it.',
       this.hidDevice ? `Decoded as: ${layoutSummary(this.layout)}` : '',
+      `Reports: ${this.stats.reports} received, ${this.stats.changed} different from the one before, in ${((Date.now() - this.stats.since) / 1000).toFixed(1)} s`,
       `Axis order ("axis N" in the mapping): ${(this.frame?.axisOrder || this.axisOrder).map((n, i) => (n ? `${i} ${n}` : `${i} (hat)`)).join(', ') || 'none seen yet'}`,
       this.frame?.hats && Object.keys(this.frame.hats).length ? `Hats now: ${Object.entries(this.frame.hats).map(([h, d]) => `${h} ${d}${this.frame.raw?.[h] !== undefined ? ` (raw ${this.frame.raw[h]})` : ''}`).join(', ')}` : 'Hats: none seen',
       '',
@@ -205,7 +229,7 @@ export class Controller extends EventTarget {
       ...this.controls.map((c) => `${c.name} (${c.kind}): ${describeEntry(this._mapping[c.name])}`),
       '',
       `== Raw reports (last ${Math.min(rawLines, this.rawLog.length)} of ${this.rawLog.length}, oldest first) ==`,
-      ...this.rawLog.slice(-rawLines).map((r) => `${t(r.time)}  id ${r.reportId}  ${r.hex}`),
+      ...this.rawLog.slice(-rawLines).map((r) => `${t(r.time)}  id ${r.reportId}  ${r.hex}${r.repeats ? `  (then the same ${r.repeats} more times)` : ''}`),
       '',
       '== Library log ==',
       ...this.history.map((h) => `${t(h.time)}  ${h.message}`),
@@ -230,7 +254,7 @@ export class Controller extends EventTarget {
 /** A mapping entry in plain words: "axis 2 (flipped)", "axis X", "button 3", "Hat up (up) / Hat down (down)". */
 export function describeEntry(m) {
   if (!m) return 'not mapped';
-  if (m.type === 'axis') return `axis ${m.axis}${m.invert ? ' (flipped)' : ''}`;
+  if (m.type === 'axis') return `axis ${m.axis}${m.min !== undefined ? ` (raw ${m.min}..${m.max})` : ''}${m.invert ? ' (flipped)' : ''}`;
   if (m.type === 'button') return `button ${m.button}`;
   if (m.type === 'hat') return `${m.hat} ${m.up} (up) / ${m.hat} ${m.down} (down)`;
   if (m.cw !== undefined) return `buttons ${m.cw} (clockwise) / ${m.ccw} (counter-clockwise)`;

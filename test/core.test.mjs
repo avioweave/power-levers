@@ -245,7 +245,7 @@ test('hat variants: counted from 1 (0 = centered), degrees as logical values, a 
 });
 
 test('describeDevice shows a hat item with its physical range and null state; axis order follows the descriptor', () => {
-  const text = describeDevice({ productName: 'Hat', vendorId: 0x1dd2, productId: 0x1001, collections: HAT_COLLECTIONS(STD_HAT) });
+  const text = describeDevice({ productName: 'Hat', vendorId: 0x1234, productId: 0x5678, collections: HAT_COLLECTIONS(STD_HAT) });
   assert.match(text, /bits 16-19: 1x4 bits, data, usages 0x00010039, logical 0\.\.7, physical 0\.\.315, null state/);
   assert.deepEqual(axisOrderOf(inputLayout(COLLECTIONS)), ['X', 'Y', 'Z', 'Slider', 'Slider2']);
 });

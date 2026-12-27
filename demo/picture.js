@@ -1,21 +1,24 @@
-// picture.js - a simple drawing of the power lever controller that follows the real controls: three push-pull
-// knobs (black throttle, blue propeller, red mixture) sliding in and out of the front face, the trim wheel in its
-// tall housing on the left with a pointer, and the flaps switch on the right. Not to scale; drawn from the maker's
+// picture.js - a simple drawing of the power lever controller that follows the real controls, in the box's physical
+// order left to right: the trim wheel in its tall housing with a pointer, the black, blue and red push-pull handles
+// (default names throttle, propeller, mixture) sliding in and out of the front face, and the flaps switch. Not to scale; drawn from the maker's
 // description and product photo layout (looked at, not copied).
 export const PICTURE_W = 760;
 export const PICTURE_H = 360;
 
-/** What the picture shows, from a Controller: lever values 0..1 (1 = pushed all the way in) and the flaps switch. */
+/**
+ * What the picture shows, from a Controller: lever values 0..1 and the flaps switch. The picture draws 1 as pushed
+ * all the way in; which physical direction a real lever counts up is not confirmed yet (Flip in the mapping table).
+ */
 export function viewState(device) {
   const v = device?.values || {};
   const num = (x) => (typeof x === 'number' ? x : null);
   return { throttle: num(v.throttle), prop: num(v.prop), mixture: num(v.mixture), trim: num(v.trim), flaps: v.flaps || 'center' };
 }
 
-const KNOBS = [
-  { name: 'throttle', label: 'THROTTLE', color: '#1b1f24', rim: '#8b949e', x: 250 },
-  { name: 'prop', label: 'PROP', color: '#1f6feb', rim: '#79c0ff', x: 400 },
-  { name: 'mixture', label: 'MIXTURE', color: '#c93c37', rim: '#ff7b72', x: 550 },
+const KNOBS = [                                       // physical order: black, blue, red (after the trim wheel)
+  { name: 'throttle', label: 'BLACK', role: 'throttle', color: '#1b1f24', rim: '#8b949e', x: 250 },
+  { name: 'prop', label: 'BLUE', role: 'propeller', color: '#1f6feb', rim: '#79c0ff', x: 400 },
+  { name: 'mixture', label: 'RED', role: 'mixture', color: '#c93c37', rim: '#ff7b72', x: 550 },
 ];
 
 export function drawPicture(ctx, s) {
@@ -58,9 +61,11 @@ export function drawPicture(ctx, s) {
     ctx.beginPath(); ctx.roundRect(k.x - 26, ky, 52, 34, 8); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#d0d7de'; ctx.beginPath(); ctx.arc(k.x, ky + 17, 8, 0, Math.PI * 2); ctx.fill();   // center button
     ctx.font = '600 13px system-ui, sans-serif'; ctx.fillStyle = '#e6edf3';
-    ctx.fillText(k.label, k.x, face + 22);
+    ctx.fillText(k.label, k.x, face + 16);
+    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#8b949e';
+    ctx.fillText(k.role, k.x, face + 30);
     ctx.font = '13px ui-monospace, monospace'; ctx.fillStyle = k.rim;
-    ctx.fillText(v === null || v === undefined ? '?' : `${Math.round(v * 100)}% in`, k.x, face + 44);
+    ctx.fillText(v === null || v === undefined ? '?' : `${Math.round(v * 100)}%`, k.x, face + 48);
   }
 
   // flaps switch: a white paddle up, centered or down

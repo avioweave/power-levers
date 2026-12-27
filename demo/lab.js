@@ -2,6 +2,10 @@
 // with Teach, and the lab (Ask the device, live raw-report log, Copy report). The device's main.js passes in what
 // differs: the library class, the mock, the picture and the pretend controls.
 //
+// Chatty devices: a board may send a report every millisecond. The page draws at most once per animation frame,
+// logs control changes at most once per frame (the newest value of each control), and redraws the raw log at most
+// 20 times a second; identical reports are counted by the library, not shown one by one.
+//
 // This page never reads anything back from a device (no receiveFeatureReport) and never writes to one: the devices
 // have no lights or outputs, and on macOS Chrome an automatic feature read once stalled an AvioWeave panel until it
 // was unplugged.
@@ -23,7 +27,7 @@ export function startDemo(cfg) {
   // ?mock=1: pretend devices behind Connect (same code path as real ones); "Try without hardware" uses its own bus
   const bus = mockN ? cfg.createMock(mockN, { revealed: params.has('padreveal') }) : null;
   const lib = new cfg.Library(bus ? { hid: bus.hid, gamepads: bus.gamepads } : {});
-  const demo = { lib, bus, cards: new Map(), lastCopy: '', pretend: null };
+  const demo = { lib, bus, cards: new Map(), lastCopy: '', pretend: null, stats: { draws: 0, logLines: 0 } };
   window.demo = demo;
 
   const logList = $('log');
@@ -68,9 +72,10 @@ export function startDemo(cfg) {
     const described = el('pre', { className: 'described' });
     const rawPre = el('pre', { className: 'raw' });
     const status = el('span', { className: 'hint' });
+    const rate = el('p', { className: 'hint rate' });
     const root = el('section', { className: 'card' },
-      el('h3', { textContent: pretend ? `Pretend ${cfg.name}` : device.id }, el('small', { textContent: pretend ? ' (made-up descriptor, same code path as WebHID)' : device.source === 'hid' ? ' WebHID' : ' game controller (Gamepad API)' })),
-      canvas, readout);
+      el('h3', { textContent: pretend ? `Pretend ${cfg.name}` : device.id }, el('small', { textContent: pretend ? ` (${cfg.pretendNote || 'made-up descriptor'}, same code path as WebHID)` : device.source === 'hid' ? ' WebHID' : ' game controller (Gamepad API)' })),
+      canvas, readout, rate);
     if (pretend && mock) root.append(cfg.pretendControls(mock));
     root.append(
       el('details', { open: true, className: 'mapping' }, el('summary', { textContent: 'Mapping (which axis or button is which control)' }),
@@ -136,9 +141,11 @@ export function startDemo(cfg) {
         }
         if (entry) {
           for (const [k, v] of Object.entries(entry)) {
-            if (k === 'type' || k === 'invert') continue;
+            if (k === 'type' || k === 'invert' || k === 'min' || k === 'max' || k === 'logical') continue;
             const field = k === 'axis' ? 'axis' : k === 'hat' ? 'hat' : entry.type === 'hat' ? 'direction' : 'button';
             const opts = choices(field);
+            // an axis named in the mapping ('Ry') selects its numbered entry, and keeps the name if left alone
+            if (field === 'axis' && typeof v === 'string') for (const o of opts) if (o.label.endsWith(` (${v})`)) o.value = v;
             if (!opts.some((o) => o.value === v)) opts.push({ value: v, label: field === 'axis' ? `axis ${v}` : field === 'button' ? `button ${v}` : String(v) });
             const sel = el('select', { title: k, className: `f-${k}` }, ...opts.map((o) => el('option', { value: o.value, textContent: o.label, selected: o.value === v })));
             sel.onchange = () => { const m = device.mapping[c.name]; m[k] = parse(field, sel.value); trySet(c.name, m); };
@@ -149,6 +156,18 @@ export function startDemo(cfg) {
             const flip = el('input', { type: 'checkbox', checked: !!entry.invert, className: 'flip' });
             flip.onchange = () => { const m = device.mapping[c.name]; m.invert = flip.checked; trySet(c.name, m); };
             cell.append(el('label', {}, flip, ' Flip'));
+            // calibration: the raw counts at the lever's two stops (blank = the full range)
+            for (const k of ['min', 'max']) {
+              const box = el('input', { type: 'number', className: `f-${k}`, value: entry[k] ?? '', placeholder: k === 'min' ? 'low' : 'high', title: `raw ${k}` });
+              box.style.width = '5.5em';
+              box.onchange = () => {
+                const m = device.mapping[c.name];
+                const lo = k === 'min' ? box.value : m.min, hi = k === 'max' ? box.value : m.max;
+                if (box.value === '') { delete m.min; delete m.max; } else { m.min = Number(lo ?? 0); m.max = Number(hi ?? 1023); }
+                trySet(c.name, m);
+              };
+              cell.append(' ', el('label', {}, `raw ${k} `, box));
+            }
           }
         }
         const teach = el('button', { type: 'button', className: 'teach', textContent: 'Teach' });
@@ -182,17 +201,45 @@ export function startDemo(cfg) {
       fillValues();
       draw();
     };
-    device.addEventListener('input', showFrame);
+    // at most one draw per animation frame, however many reports arrive
+    let drawQueued = false;
+    const queueDraw = () => {
+      if (drawQueued) return;
+      drawQueued = true;
+      requestAnimationFrame(() => { drawQueued = false; demo.stats.draws++; showFrame(); });
+    };
+    device.addEventListener('input', queueDraw);
+    // control changes go to the log once per frame: the newest text per control (a turn knob keeps every click)
+    const pendingLog = new Map();
+    let logQueued = false, logSeq = 0;
     device.addEventListener('control', (e) => {
       const d = e.detail;
-      log(`${device.id}: ${d.control} ${d.kind === 'lever' ? (d.value * 100).toFixed(0) + '%' : d.kind === 'turn' ? (d.delta > 0 ? '+1 (clockwise)' : '-1 (counter-clockwise)') : d.kind === 'button' ? (d.pressed ? 'pressed' : 'released') : d.position}`);
+      const text = `${device.id}: ${d.control} ${d.kind === 'lever' ? (d.value * 100).toFixed(0) + '%' : d.kind === 'turn' ? (d.delta > 0 ? '+1 (clockwise)' : '-1 (counter-clockwise)') : d.kind === 'button' ? (d.pressed ? 'pressed' : 'released') : d.position}`;
+      const key = d.kind === 'lever' ? d.control : `${d.control}#${++logSeq}`;
+      if (d.kind === 'lever') pendingLog.delete(key);      // keep the order of the newest change
+      pendingLog.set(key, text);
+      if (logQueued) return;
+      logQueued = true;
+      requestAnimationFrame(() => {
+        logQueued = false;
+        for (const t of pendingLog.values()) { demo.stats.logLines++; log(t); }
+        pendingLog.clear();
+      });
     });
+    // how chatty the device is: reports per second, and how many of them differed
+    let lastStats = { ...device.stats, at: Date.now() };
+    const rateTimer = setInterval(() => {
+      if (device.closed) { clearInterval(rateTimer); return; }
+      const now = Date.now(), s = device.stats, secs = Math.max(0.001, (now - lastStats.at) / 1000);
+      rate.textContent = device.source === 'hid' ? `Reports: ${Math.round((s.reports - lastStats.reports) / secs)} a second, ${Math.round((s.changed - lastStats.changed) / secs)} of them different (repeats are counted, not shown).` : '';
+      lastStats = { ...s, at: now };
+    }, 1000);
     let rawTimer = 0;
     device.addEventListener('raw', () => {
       if (rawTimer) return;
       rawTimer = setTimeout(() => {
         rawTimer = 0;
-        rawPre.textContent = device.rawLog.slice(-40).map((r) => `${time(r.time)}  id ${r.reportId}  ${r.hex}`).join('\n');
+        rawPre.textContent = device.rawLog.slice(-40).map((r) => `${time(r.time)}  id ${r.reportId}  ${r.hex}${r.repeats ? `  x${r.repeats + 1}` : ''}`).join('\n');
         rawPre.scrollTop = rawPre.scrollHeight;
       }, 50);
     });
