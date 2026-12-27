@@ -4,6 +4,9 @@ AvioWeave Power Levers. Part of the AvioWeave family of browser-based flight sim
 collection of open-source libraries that connects physical flight simulator hardware to web browsers, enabling
 cross-platform cockpit integration without manufacturer-specific desktop software.
 
+**Try it: <https://lewismoten.github.io/avioweave-power-levers/>** (open it in Chrome or Edge on a computer; click
+**Try without hardware**, or add `?mock=1` to the address, to use a pretend controller).
+
 This library reads a USB engine-control box straight from a web page: three push-pull **handles** (black, blue and
 red), an elevator **trim wheel** and a **flaps** switch. It turns the device's raw reports into plain events
 (`lever` with a value from 0 to 1, `updown` for the flaps switch) through a mapping table you can edit or *teach*,
