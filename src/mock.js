@@ -124,11 +124,12 @@ function makeMock(opts, index) {
 
 /**
  * n pretend devices behind one pretend navigator.hid (and a pretend navigator.getGamepads()).
- * opts: { collections (required), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed,
+ * opts: { collections (required), each ([per-device opts]), vendorId, productId, productName, failOpen, quietOnOpen, startAxes, revealed,
  *         gamepadHat ('axis' | 'dpad'), gamepadAxes ('usage' default | 'packed'), chatterMs, paddingBytes }
  */
 export function createMockDevices(n = 1, opts = {}) {
-  const mocks = Array.from({ length: n }, (_, i) => makeMock(opts, i));
+  // opts.each[i] overrides opts for device i (for example other ids, to stand for another demo's device)
+  const mocks = Array.from({ length: n }, (_, i) => { const o = { ...opts, ...(opts.each?.[i] || {}) }; const m = makeMock(o, i); m.opts = o; return m; });
   const hid = new EventTarget();
   const granted = new Set();
   const requests = [];                                 // every requestDevice() call's options (tests read the filters)
@@ -137,21 +138,23 @@ export function createMockDevices(n = 1, opts = {}) {
     m.unplug = () => { m.hidDevice.close(); m.hidDevice.opened = false; m.gone = true; hid.dispatchEvent(event('disconnect', { device: m.hidDevice })); };
     m.plugIn = () => { m.gone = false; if (granted.has(m)) hid.dispatchEvent(event('connect', { device: m.hidDevice })); };
   }
-  const listed = (filters) => !filters.length || filters.some((f) => {
-    if (f.vendorId !== undefined && f.vendorId !== mocks[0].hidDevice.vendorId) return false;
-    if (f.productId !== undefined && f.productId !== mocks[0].hidDevice.productId) return false;
-    if (f.usagePage !== undefined) return (opts.collections || []).some((c) => c.usagePage === f.usagePage && (f.usage === undefined || c.usage === f.usage));
+  const listed = (m, filters) => !filters.length || filters.some((f) => {
+    if (f.vendorId !== undefined && f.vendorId !== m.hidDevice.vendorId) return false;
+    if (f.productId !== undefined && f.productId !== m.hidDevice.productId) return false;
+    if (f.usagePage !== undefined) return (m.opts.collections || []).some((c) => c.usagePage === f.usagePage && (f.usage === undefined || c.usage === f.usage));
     return true;
   });
   let forced = null;
   hid.requestDevice = async (options) => {
     requests.push(options);
     if (forced !== null) { const m = mocks[forced]; forced = null; granted.add(m); return [m.hidDevice]; }
-    const m = listed(options.filters || []) && (mocks.find((x) => !granted.has(x)) || mocks.find((x) => !x.hidDevice.opened));
+    const shown = mocks.filter((x) => listed(x, options.filters || []));
+    const m = shown.find((x) => !granted.has(x)) || shown.find((x) => !x.hidDevice.opened);
     if (!m) return [];                                 // the user closed the chooser
     granted.add(m); return [m.hidDevice];
   };
   hid.getDevices = async () => mocks.filter((m) => granted.has(m)).map((m) => m.hidDevice);
   const gamepads = { getGamepads: () => mocks.map((m) => (m.gone ? null : m.asGamepad())) };
-  return { hid, gamepads, devices: mocks, requests, pickNext(i) { forced = i; } };
+  // grant(i): allow device i without the chooser, as if it was picked on another page of the same site
+  return { hid, gamepads, devices: mocks, requests, pickNext(i) { forced = i; }, grant(i) { granted.add(mocks[i]); } };
 }

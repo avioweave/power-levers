@@ -10,6 +10,12 @@
 // maker's generic USB ids, which may differ between batches, so the usage filters stay in every chooser.
 // connect({ any: true }) lists every HID device the browser allows, for a device that describes itself some other way.
 //
+// Shared origin: every AvioWeave demo runs on one web address, so the browser hands each page the devices allowed on
+// ANY of them (a yoke, rudder pedals, a throttle quadrant ...). Those are game controllers too, so the chooser filter
+// alone cannot tell them apart. reconnect(), plug-in events and forgetAll() therefore only touch devices picked on
+// THIS library's chooser (remembered as vendor:product in localStorage under storageKey) or matching a device file's
+// own vendor + product filter. Other demos' devices are never opened or forgotten.
+//
 // Events: 'connect' { device }, 'disconnect' { device }, 'error' { message }.
 import { Controller } from './controller.js';
 import { gamepadFrame, frameKey } from './gamepad.js';
@@ -17,12 +23,28 @@ import { gamepadFrame, frameKey } from './gamepad.js';
 // HID Usage Tables, Generic Desktop page: 0x04 Joystick, 0x05 Game Pad, 0x08 Multi-axis Controller
 export const GAME_CONTROLLER_FILTERS = [{ usagePage: 0x01, usage: 0x04 }, { usagePage: 0x01, usage: 0x05 }, { usagePage: 0x01, usage: 0x08 }];
 
+const hex4 = (n) => (n ?? 0).toString(16).padStart(4, '0');
+/** How a picked HID device is remembered: 'vvvv:pppp' (vendor and product id in hex). */
+export const deviceKey = (d) => `${hex4(d.vendorId)}:${hex4(d.productId)}`;
+
+/** A storage with localStorage's getItem / setItem / removeItem that lives in memory (tests, pretend devices). */
+export function memoryStorage() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
+}
+function browserStorage() {
+  try { if (globalThis.localStorage) return globalThis.localStorage; } catch { /* blocked (privacy settings) */ }
+  return memoryStorage();
+}
+
 export class Controllers extends EventTarget {
   /**
    * @param {object} o { controls, mapping, leverStep, library, name ('knob'), filters (extra WebHID filters, added
    *                   to the game controller ones), hid (default navigator.hid; tests pass a mock), gamepads
    *                   (default navigator; anything with getGamepads()), gamepadMatch (RegExp or function picking
-   *                   which Gamepad API controllers to use; default every one) }
+   *                   which Gamepad API controllers to use; default every one), storageKey (where picked devices
+   *                   are remembered; default 'avioweave-<name>:picked'), storage (default localStorage when hid is
+   *                   navigator.hid, else memory, so pretend devices never land in localStorage) }
    */
   constructor(o = {}) {
     super();
@@ -30,13 +52,16 @@ export class Controllers extends EventTarget {
     this.gamepads = o.gamepads !== undefined ? o.gamepads : (globalThis.navigator?.getGamepads ? globalThis.navigator : null);
     this.name = o.name || 'device';
     this.filters = [...GAME_CONTROLLER_FILTERS, ...(o.filters || [])];
+    this.idFilters = (o.filters || []).filter((f) => f.vendorId !== undefined && f.productId !== undefined);
+    this.storageKey = o.storageKey || `avioweave-${this.name}:picked`;
+    this.storage = o.storage || (this.hid && this.hid === globalThis.navigator?.hid ? browserStorage() : memoryStorage());
     this.gamepadMatch = o.gamepadMatch || null;
     this.options = { controls: o.controls, mapping: o.mapping, leverStep: o.leverStep, library: o.library };
     this.devices = [];
     this.opening = new Set();             // devices being opened right now (a plug-in event can race connect())
     if (this.hid) {
       // a device the site was allowed to use is plugged in again: open it without a click
-      this.hid.addEventListener('connect', (e) => { this._open(e.device).catch((err) => this._error(err.message)); });
+      this.hid.addEventListener('connect', (e) => { if (!this.isOurs(e.device)) return; this._open(e.device).catch((err) => this._error(err.message)); });
       this.hid.addEventListener('disconnect', (e) => { this.devices.find((d) => d.hidDevice === e.device)?.close(); });
     }
   }
@@ -50,6 +75,10 @@ export class Controllers extends EventTarget {
   _error(message) { this._emit('error', { message }); }
   _freeNumber() { let n = 1; while (this.devices.some((d) => d.number === n)) n++; return n; }
   _add(d) {
+    if (d.hidDevice) {
+      const forget = d.forget.bind(d);
+      d.forget = async () => { await forget(); await this._unremember(d.hidDevice); };
+    }
     d.addEventListener('disconnect', () => { this.devices = this.devices.filter((x) => x !== d); this._emit('disconnect', { device: d }); });
     this.devices.push(d);
     this._emit('connect', { device: d });
@@ -61,6 +90,7 @@ export class Controllers extends EventTarget {
     if (!this.hid) throw new Error('This browser has no WebHID. Use Chrome or Edge on a computer, or useGamepad().');
     const picked = await this.hid.requestDevice({ filters: any ? [] : this.filters });
     if (!picked.length) throw new DOMException(`No ${this.name} was picked.`, 'NotFoundError');
+    for (const d of picked) this._remember(d);
     const fresh = picked.filter((d) => !this.devices.some((x) => x.hidDevice === d));
     if (!fresh.length) throw new Error(`That ${this.name} is already connected.`);
     const opened = [];
@@ -68,11 +98,36 @@ export class Controllers extends EventTarget {
     return opened[0];
   }
 
-  /** Reopens every device the site is already allowed to use (no chooser, no click needed). */
+  /** vendor:product keys of the devices picked on this library's chooser (see storageKey). */
+  pickedKeys() {
+    try { const v = JSON.parse(this.storage.getItem(this.storageKey) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  }
+  _savePicked(list) {
+    try { if (list.length) this.storage.setItem(this.storageKey, JSON.stringify(list)); else this.storage.removeItem(this.storageKey); } catch { /* storage full or blocked */ }
+  }
+  _remember(hidDevice) { const k = deviceKey(hidDevice), list = this.pickedKeys(); if (!list.includes(k)) this._savePicked([...list, k]); }
+  async _unremember(hidDevice) {
+    const k = deviceKey(hidDevice);
+    // another granted device with the same ids (a second unit) keeps the key
+    if (this.hid && (await this.hid.getDevices()).some((x) => x !== hidDevice && deviceKey(x) === k)) return;
+    this._savePicked(this.pickedKeys().filter((x) => x !== k));
+  }
+
+  /** True for a device this library may open on its own: picked on its chooser, or a device file's own ids. */
+  isOurs(hidDevice) {
+    if (!hidDevice) return false;
+    if (this.idFilters.some((f) => f.vendorId === hidDevice.vendorId && f.productId === hidDevice.productId)) return true;
+    return this.pickedKeys().includes(deviceKey(hidDevice));
+  }
+
+  /** The allowed devices that are this library's (getDevices() also returns other demos' devices on the same site). */
+  async grantedDevices() { return this.hid ? (await this.hid.getDevices()).filter((d) => this.isOurs(d)) : []; }
+
+  /** Reopens this library's devices the site is already allowed to use (no chooser, no click needed). */
   async reconnect() {
     if (!this.hid) return [];
     const out = [];
-    for (const d of await this.hid.getDevices()) out.push(await this._open(d).catch((e) => { this._error(e.message); return null; }));
+    for (const d of await this.grantedDevices()) out.push(await this._open(d).catch((e) => { this._error(e.message); return null; }));
     return out.filter(Boolean);
   }
 
@@ -140,9 +195,9 @@ export class Controllers extends EventTarget {
   /** Disconnect one device and drop the browser's permission for it. */
   async forget(device) { await device.forget(); }
 
-  /** Disconnect every device and drop every device permission of this site (clean slate for testing). */
+  /** Disconnect this library's devices and drop their permissions (other demos' devices stay allowed). */
   async forgetAll() {
     for (const d of [...this.devices]) await d.forget();
-    if (this.hid) for (const d of await this.hid.getDevices()) await d.forget?.();
+    for (const d of await this.grantedDevices()) { await d.forget?.(); await this._unremember(d); }
   }
 }

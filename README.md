@@ -20,7 +20,7 @@ Written for the **Flight Sim Stuff "Throttle, Prop & Mixture with Flaps and Trim
 as the "Throttle, Prop, Mixture, T/F Controller"; T/F = trim and flaps). Not made, endorsed or supported by Flight
 Sim Stuff; the name is used only to say which hardware this was written for.
 
-> Status: 0.4.0, early. **The demo works with a real board** (macOS + Chrome): responsive, and several levers moved
+> Status: 0.4.1, early. **The demo works with a real board** (macOS + Chrome): responsive, and several levers moved
 > at once all register together. The USB description, ids and byte layout below were read from that board with the
 > AvioWeave USB tester, and the pretend controller uses exactly that description. Buttons 1 and 3, the second
 > Slider, and Windows and Linux are not confirmed yet. The device is hand built in small batches, so another batch
@@ -301,10 +301,12 @@ levers.reconnect();                                      // next visit: reopens 
 - `new PowerLevers(options)`: finds controllers. Options: `mapping` (start table), `filters` (extra WebHID
   filters, added to the game controller ones and `LEVER_FILTERS`), `trimNoseUpAt` (`'down'` default | `'up'`, see Trim direction), `leverStep` (smallest change that sends a `lever`
   event, default 0.002), `hid`, `gamepads`, `gamepadMatch` (RegExp or function choosing Gamepad API controllers;
-  default every one, e.g. `/flightsimstuff/i`).
+  default every one, e.g. `/flightsimstuff/i`), `storageKey` (default `LEVER_STORAGE_KEY`), `storage` (default
+  `localStorage` for the real `navigator.hid`, memory otherwise).
   - `connect()` shows the chooser (the known board ids or any USB joystick); `connect({ any: true })` lists every
     HID device
-  - `reconnect()`, `useGamepad()` / `stopGamepad()`, `forget(device)`, `forgetAll()`
+  - `reconnect()`, `useGamepad()` / `stopGamepad()`, `forget(device)`, `forgetAll()`, `grantedDevices()`,
+    `isOurs(hidDevice)`, `pickedKeys()` (see Shared site permissions)
   - `devices` lists the open controllers; events `connect`, `disconnect`, `error`; `PowerLevers.support()`
 - A controller (`Controller`):
   - `id` (`levers 1` …), `number`, `source` (`'hid'` or `'gamepad'`), `hidDevice`, `layout`, `axisOrder`, `frame`
@@ -348,6 +350,16 @@ box.setMapping('throttle', { type: 'axis', axis: 'Ry', invert: true, min: 90, ma
 box.setMapping('flaps', { type: 'buttons', up: 4, down: 2 });                                // swap the flaps
 await box.teach('mixture');     // or: move the red handle end to end when prompted
 ```
+
+## Shared site permissions
+
+Every AvioWeave demo lives on the same web address, so Chrome hands each demo page the devices allowed on any of
+them: a yoke, rudder pedals, a throttle quadrant, panels. They are game controllers too, so the chooser filter alone
+cannot tell them apart. The library only opens on its own (`reconnect()`, plugging back in) and only forgets
+(`forgetAll()`) a device with the real board's ids (`04d8:e7e5`) or one picked on this library's chooser. Picked
+devices are remembered as vendor:product in `localStorage` under `avioweave-power-levers:picked`. Another batch
+with other ids comes back on its own once it has been picked here. Other demos' devices are never opened or
+forgotten.
 
 ## Browser support
 
@@ -413,6 +425,9 @@ firmware.
 
 ## Changes
 
+- **0.4.1**: shared site fix. `reconnect()`, plug-in events and **Forget all** used every device the site was
+  allowed, so a yoke or rudder pedals allowed on another AvioWeave demo were opened here and Forget all dropped their
+  permission. Now only the levers' own ids or devices picked on this page are touched (see Shared site permissions).
 - **0.4.0**: trim direction setting `trimNoseUpAt` (`'down'` default = wheel down is nose up, the common
   light-aircraft wheel; `'up'` flips it), per controller too; `trimPitch()`, a `trim` event, `trimPitch` /
   `trimLabels` helpers; the demo picture labels the trim scale NOSE DOWN / NOSE UP and has a picker to flip it.

@@ -45,7 +45,7 @@ export function startDemo(cfg) {
     try { lib.useGamepad(); log(`Watching game controllers. Move a control or press a button on the ${cfg.name} so the browser shows it.`); }
     catch (e) { log(e.message); }
   };
-  $('forgetAll').onclick = async () => { await lib.forgetAll(); log('Every device was disconnected and forgotten.'); };
+  $('forgetAll').onclick = async () => { await lib.forgetAll(); log(`Every ${cfg.name} picked on this page was disconnected and forgotten; other demos' devices stay allowed.`); };
   $('pretend').onclick = () => openPretend();
 
   lib.addEventListener('connect', (e) => addCard(e.detail.device, demo.pretend?.device === e.detail.device ? demo.pretend.mock : bus?.devices[e.detail.device.number - 1]));

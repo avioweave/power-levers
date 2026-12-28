@@ -61,6 +61,8 @@ export const DEFAULT_LEVER_MAPPING = {
 export const LEVER_VENDOR_ID = 0x04d8;
 export const LEVER_PRODUCT_ID = 0xe7e5;
 export const LEVER_FILTERS = [{ vendorId: LEVER_VENDOR_ID, productId: LEVER_PRODUCT_ID }];
+// where PowerLevers remembers the devices picked on its chooser (see Controllers: shared origin)
+export const LEVER_STORAGE_KEY = 'avioweave-power-levers:picked';
 
 // The real board's HID description, item for item, as the browser handed it over (see README). The pretend
 // controller uses it, so the mock and the hardware decode through the same code. Bits 4-7 of byte 0 are padding;
@@ -118,7 +120,7 @@ export class PowerLevers extends Controllers {
     super({
       ...o, name: 'levers', controls: LEVER_CONTROLS, mapping: o.mapping || DEFAULT_LEVER_MAPPING,
       filters: [...LEVER_FILTERS, ...(o.filters || [])],
-      library: `AvioWeave Power Levers ${VERSION}`,
+      library: `AvioWeave Power Levers ${VERSION}`, storageKey: o.storageKey || LEVER_STORAGE_KEY,
     });
     this._trimNoseUpAt = checkNoseUpAt(o.trimNoseUpAt ?? DEFAULT_TRIM_NOSE_UP_AT);
   }

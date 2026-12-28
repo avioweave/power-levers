@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import {
   PowerLevers, createMockLevers, LEVER_CONTROLS, VERSION, DEFAULT_LEVER_MAPPING, LEVER_FILTERS, LEVER_VENDOR_ID, LEVER_PRODUCT_ID,
   OBSERVED_LEVER_RANGES, LEVER_BY_COLOR, GAME_CONTROLLER_FILTERS, MOCK_LEVER_COLLECTIONS, inputLayout, layoutSummary, describeDevice, decodeInputReport,
-  controlEvents, leverValue, gamepadFrame, trimPitch, trimLabels, TRIM_NOSE_UP_AT, DEFAULT_TRIM_NOSE_UP_AT,
+  controlEvents, leverValue, gamepadFrame, trimPitch, trimLabels, TRIM_NOSE_UP_AT, DEFAULT_TRIM_NOSE_UP_AT, LEVER_STORAGE_KEY, memoryStorage,
 } from '../src/index.js';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +22,7 @@ const near = (a, b, eps = 0.002) => Math.abs(a - b) < eps;
 test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
-  assert.equal(VERSION, '0.4.0');
+  assert.equal(VERSION, '0.4.1');
   assert.equal(pkg.name, '@lewismoten/avioweave-power-levers');
 });
 
@@ -55,7 +55,7 @@ test('first report matches the real board at rest: handles pulled back, trim sli
   assert.equal(d.values.trim, 0);
   assert.equal(d.values.flaps, 'center');
   assert.deepEqual(LEVER_CONTROLS.map((c) => c.name), ['throttle', 'prop', 'mixture', 'trim', 'flaps']);
-  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.4\.0/);
+  assert.match(d.diagnostics(), /^AvioWeave Power Levers 0\.4\.1/);
   assert.equal(d.id, 'levers 1');
   assert.equal(d.frame.buttons.size, 0, 'the set padding bit is not a button');
 });
@@ -260,4 +260,38 @@ test("trim direction: default 'down' (wheel down = 100% = nose up), 'up' flips i
   assert.equal(d2.trimNoseUpAt, 'up');
   assert.equal(d2.trimPitch(), 1);                                    // the mock starts with the wheel slid up
   assert.throws(() => new PowerLevers({ hid: bus2.hid, trimNoseUpAt: 'top' }), /must be 'down' or 'up'/);
+});
+
+test('shared origin: only the levers open on reconnect; Forget all leaves the yoke and pedals allowed', async () => {
+  const YOKE = { vendorId: 0x294b, productId: 0x1900, productName: 'Yoke (mock)' };
+  const PEDALS = { vendorId: 0x06a3, productId: 0x0763, productName: 'Rudder pedals (mock)' };
+  const bus = createMockLevers(3, { chatterMs: 0, each: [{}, YOKE, PEDALS] });
+  for (const i of [0, 1, 2]) bus.grant(i);             // all allowed on the same site; none picked on this page
+  const storage = memoryStorage();
+  const levers = new PowerLevers({ hid: bus.hid, gamepads: null, storage });
+  const opened = await levers.reconnect();             // the real board's ids (04d8:e7e5) are the levers' own
+  assert.deepEqual(opened.map((d) => d.hidDevice), [bus.devices[0].hidDevice]);
+  assert.equal(bus.devices[1].counts.opens, 0);
+  assert.equal(bus.devices[2].counts.opens, 0);
+  await levers.forgetAll();
+  assert.deepEqual((await bus.hid.getDevices()).map((d) => d.productName), ['Yoke (mock)', 'Rudder pedals (mock)']);
+  assert.equal(levers.storageKey, LEVER_STORAGE_KEY);
+  assert.equal(LEVER_STORAGE_KEY, 'avioweave-power-levers:picked');
+});
+
+test('shared origin: a board with other ids reopens only after it was picked on this page', async () => {
+  const OTHER_BATCH = { vendorId: 0x2341, productId: 0x8036, productName: 'Other batch (mock)' };
+  const bus = createMockLevers(2, { chatterMs: 0, each: [OTHER_BATCH, { vendorId: 0x294b, productId: 0x1900, productName: 'Yoke (mock)' }] });
+  bus.grant(0); bus.grant(1);
+  const storage = memoryStorage();
+  assert.deepEqual(await new PowerLevers({ hid: bus.hid, gamepads: null, storage }).reconnect(), []);
+  const page = new PowerLevers({ hid: bus.hid, gamepads: null, storage });
+  bus.pickNext(0); await page.connect();
+  assert.deepEqual(JSON.parse(storage.getItem(LEVER_STORAGE_KEY)), ['2341:8036']);
+  await page.devices[0].close();
+  const reload = new PowerLevers({ hid: bus.hid, gamepads: null, storage });
+  assert.deepEqual((await reload.reconnect()).map((d) => d.hidDevice.productName), ['Other batch (mock)']);
+  await reload.devices[0].forget();
+  assert.deepEqual((await bus.hid.getDevices()).map((d) => d.productName), ['Yoke (mock)']);
+  assert.equal(storage.getItem(LEVER_STORAGE_KEY), null);
 });

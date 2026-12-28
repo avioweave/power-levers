@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { inputLayout, decodeInputReport, encodeInputReport, describeDevice, layoutSummary, hatDirection, hatValue, axisOrderOf, HAT_DIRECTIONS } from '../src/hid-layout.js';
 import { controlEvents, axisSteps, checkEntry, hatIs } from '../src/mapping.js';
-import { Controllers, GAME_CONTROLLER_FILTERS } from '../src/controllers.js';
+import { Controllers, GAME_CONTROLLER_FILTERS, memoryStorage } from '../src/controllers.js';
 import { createMockDevices } from '../src/mock.js';
 import { gamepadFrame, hatAxisDirection, hatAxisValue, dpadDirection } from '../src/gamepad.js';
 
@@ -166,9 +166,61 @@ test('reconnect, unplug and plug back in', async () => {
   assert.equal(lib.devices.length, 0);
   m.plugIn(); await tick();
   assert.equal(lib.devices.length, 1);
-  const lib2 = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING });
+  const lib2 = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test', storage: lib.storage });
   await lib2.reconnect();
   assert.equal(lib2.devices.length, 1);
+});
+
+// ---- shared origin: every AvioWeave demo is on one site, so getDevices() also returns other demos' devices
+const YOKE = { vendorId: 0x294b, productId: 0x1900, productName: 'Yoke (mock)' };
+const PEDALS = { vendorId: 0x06a3, productId: 0x0763, productName: 'Rudder pedals (mock)' };
+const sharedOrigin = () => {
+  const bus = createMockDevices(3, { collections: COLLECTIONS, each: [{}, YOKE, PEDALS] });
+  bus.grant(1); bus.grant(2);                          // allowed earlier on the yoke and pedals demos
+  return bus;
+};
+
+test('shared origin: reconnect opens only the device picked on this page, and remembers it by vendor:product', async () => {
+  const bus = sharedOrigin(), storage = memoryStorage();
+  const before = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test', storage });
+  assert.deepEqual(await before.reconnect(), []);      // nothing picked here yet: the yoke and pedals stay closed
+  assert.equal(bus.devices[1].counts.opens + bus.devices[2].counts.opens, 0);
+  bus.pickNext(0); await before.connect();
+  assert.deepEqual(JSON.parse(storage.getItem('avioweave-test:picked')), ['2341:8036']);
+  await before.devices[0].close();
+  const lib = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test', storage });
+  const opened = await lib.reconnect();
+  assert.deepEqual(opened.map((d) => d.hidDevice), [bus.devices[0].hidDevice]);
+  assert.deepEqual((await lib.grantedDevices()).map((d) => d.productName), ['Game controller (mock)']);
+  assert.equal(bus.devices[1].counts.opens, 0);
+  assert.equal(bus.devices[2].counts.opens, 0);
+  bus.devices[1].unplug(); bus.devices[1].plugIn(); await tick();   // the yoke plugged back in: not ours
+  assert.equal(bus.devices[1].counts.opens, 0);
+  assert.equal(lib.devices.length, 1);
+});
+
+test('shared origin: forgetAll and forget(device) leave other demos\' devices allowed', async () => {
+  const bus = sharedOrigin(), storage = memoryStorage();
+  const lib = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test', storage });
+  bus.pickNext(0); const d = await lib.connect();
+  await lib.forget(d);
+  assert.deepEqual((await bus.hid.getDevices()).map((x) => x.productName), ['Yoke (mock)', 'Rudder pedals (mock)']);
+  assert.equal(storage.getItem('avioweave-test:picked'), null);
+  bus.pickNext(0); await lib.connect();
+  await lib.devices[0].close();                         // closed but still allowed: forgetAll must still drop it
+  await lib.forgetAll();
+  assert.deepEqual((await bus.hid.getDevices()).map((x) => x.productName), ['Yoke (mock)', 'Rudder pedals (mock)']);
+  assert.equal(storage.getItem('avioweave-test:picked'), null);
+});
+
+test('shared origin: a device picked with connect({ any: true }) is remembered too; pretend libraries use memory', async () => {
+  const bus = sharedOrigin(), storage = memoryStorage();
+  const lib = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test', storage });
+  bus.pickNext(1); await lib.connect({ any: true });   // the user chose the yoke here on purpose
+  assert.deepEqual(lib.pickedKeys(), ['294b:1900']);
+  const pretend = new Controllers({ hid: bus.hid, gamepads: null, controls: CONTROLS, mapping: MAPPING, name: 'test' });
+  assert.notEqual(pretend.storage, globalThis.localStorage);
+  assert.deepEqual(pretend.pickedKeys(), []);
 });
 
 test('Gamepad API fallback: same mapping, 1-based buttons, axes by HID order', async () => {
