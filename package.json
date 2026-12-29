@@ -1,5 +1,5 @@
 {
-  "name": "@lewismoten/avioweave-power-levers",
+  "name": "@avioweave/power-levers",
   "version": "0.4.1",
   "description": "AvioWeave Power Levers. Part of the AvioWeave family of browser-based flight simulator peripherals.",
   "type": "module",
@@ -28,10 +28,13 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lewismoten/avioweave-power-levers.git"
+    "url": "git+https://github.com/avioweave/power-levers.git"
   },
-  "homepage": "https://lewismoten.github.io/avioweave-power-levers/",
+  "homepage": "https://avioweave.github.io/power-levers/",
   "bugs": {
-    "url": "https://github.com/lewismoten/avioweave-power-levers/issues"
+    "url": "https://github.com/avioweave/power-levers/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

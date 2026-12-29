@@ -23,7 +23,7 @@ test('VERSION matches package.json', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(VERSION, pkg.version);
   assert.equal(VERSION, '0.4.1');
-  assert.equal(pkg.name, '@lewismoten/avioweave-power-levers');
+  assert.equal(pkg.name, '@avioweave/power-levers');
 });
 
 test('the real board description: report id 0, 11 bytes, buttons 1-4, Rx Ry Rz Slider Slider at 0..1023', async () => {
