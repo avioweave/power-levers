@@ -2,6 +2,9 @@
 
 # AvioWeave Power Levers
 
+<img src="icon.svg" width="72" height="72" alt="icon" align="right">
+
+
 ![AvioWeave Power Levers: From browser to cockpit](docs/social-preview-640.jpg)
 
 AvioWeave Power Levers. Part of the AvioWeave family of browser-based flight simulator peripherals. AvioWeave is a
